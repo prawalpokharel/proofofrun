@@ -245,7 +245,8 @@ its own settings turned off and fetching forbidden, because both start programs.
 submodule, git also runs its own `git status` with all settings, as it does when you run
 it here. `run` warns about uncommitted changes there, and `check` prints a note about
 those that a cited run was made with and about those that are there now. The numbers still
-pass.
+pass. A repository that git cannot add, for example because it has no commit yet, is not
+recorded at all, and `run` and `check` say so.
 
 **Files named like secrets are hashed, and their content is not stored.** The names are
 `.env`, `.env.*`, `.envrc`, `.npmrc`, `.pypirc`, `.netrc`, `.pgpass`, `.git-credentials`,

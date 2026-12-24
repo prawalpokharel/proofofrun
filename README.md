@@ -220,25 +220,26 @@ how to delete one.
 
 ## What was tested, and what was not
 
-- **Platforms.** The test suite passes on macOS 26.6 (Apple silicon, git 2.43) with Python
-  3.10, 3.12 and 3.13. It also passes in a Debian 13 container on arm64 (Docker Desktop,
-  git 2.47, Python 3.12), as an ordinary user and as root. Five tests are skipped there,
-  because they need a disk that takes two spellings of a name for the same file. As root,
-  eleven more are skipped, because they need a file or a folder that root has no access
-  to. Two tests ask git for German messages. git gave them on macOS and printed English in
-  the container. Nothing was run on x86-64, on Linux outside a container, on other Python
-  versions, or on Windows.
+- **Platforms.** [GitHub runs the test suite] on every push: on x86-64 Linux (Ubuntu
+  26.04, git 2.56) with Python 3.10 to 3.15, on arm64 Linux and on macOS 26 (Apple
+  silicon) with Python 3.12, and as root in containers with Debian 12 and 13 (git 2.39 and
+  2.47). On macOS it also passes with Python 3.10 and 3.13, and with git 2.39 and 2.43.
+  Five tests are skipped on Linux, because they need a disk that takes two spellings of a
+  name for the same file. As root, eleven more are skipped, because they need a file or a
+  folder that root has no access to. Two tests ask git for German messages. git gave them
+  on macOS and printed English in a Debian container. Nothing was run on Windows.
 - **Containers.** Docker detection ran in a real container, as shown under [In a
   container]. Podman, Kubernetes, Apptainer and Modal were tested only against fixture
   files and environment variables that imitate what each shows from the inside.
 - **GPUs.** GPU listing was tested against a stand-in for `nvidia-smi`, on a machine that
   has no NVIDIA GPU.
-- **SLURM.** Jobs ran on SLURM 24.11.5, on a cluster of one node in a container, with each
-  of its three ways to track the processes of a job. A SIGUSR1 sent before the time limit
-  reached the command once. At the time limit every run that `srun` or `exec` had started
-  left its receipt, also when the command died of the SIGTERM. On a plain line of the
-  batch script SLURM can kill `run` before it has written one. No larger cluster was used.
-  The jobs are in [tests/slurm].
+- **SLURM.** Jobs ran on SLURM 24.11.5, on a cluster of one node in a container, on x86-64
+  and on arm64, with each of its three ways to track the processes of a job. A SIGUSR1
+  sent before the time limit reached the command once. At the time limit every run that
+  `srun` or `exec` had started left its receipt, also when the command died of the
+  SIGTERM. On a plain line of the batch script SLURM can kill `run` before it has written
+  one. No larger cluster was used. The jobs are in [tests/slurm], and GitHub runs them on
+  every push as well.
 - **Coding agents.** In six short trials, three Claude models followed an earlier and
   shorter version of the instructions that `proofofrun snippet` prints. All six reports
   pass `check --strict`, two of them after the agent corrected what it had flagged. No
@@ -299,5 +300,6 @@ MIT. See [LICENSE].
 [Sharing receipts]: https://github.com/prawalpokharel/proofofrun/blob/main/docs/reference.md#sharing-receipts
 [In a container]: https://github.com/prawalpokharel/proofofrun/blob/main/docs/reference.md#in-a-container
 [The trials]: https://github.com/prawalpokharel/proofofrun/blob/main/docs/reference.md#using-it-with-a-coding-agent
+[GitHub runs the test suite]: https://github.com/prawalpokharel/proofofrun/actions/workflows/tests.yml
 [tests/slurm]: https://github.com/prawalpokharel/proofofrun/blob/main/tests/slurm/run.sh
 [LICENSE]: https://github.com/prawalpokharel/proofofrun/blob/main/LICENSE
