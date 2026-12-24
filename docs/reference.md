@@ -335,12 +335,12 @@ How far that goes, for this run and for the others, depends on the file:
   still be flagged then.
 - **A notebook** (`.ipynb`) changes each time a run executes it in place. So the numbers
   of a run that executed it stay good if a later run executes it once more, and so do
-  those of a run that had it as an earlier run left it. A run that had it as somebody
-  wrote it, and that did not execute it, has to be repeated. So of two notebooks that are
-  executed in place, one after the other, the first has to be executed once more. If you
-  take a notebook back with `git checkout`, repeat the runs that had it as a run left it.
-  `check` does not look into a notebook, so it does not notice if a run changes the code
-  in one.
+  those of a run that had it as an earlier run left it, unless somebody saves it in
+  between. A run that had it as somebody wrote it, and that did not execute it, has to be
+  repeated. So of two notebooks that are executed in place, one after the other, the first
+  has to be executed once more. If you take a notebook back with `git checkout`, do that
+  without `proofofrun run`, and repeat the runs that had it as a run left it. `check` does
+  not look into a notebook, so it does not notice if a run changes the code in one.
 - **Any other file** is an output for the runs that wrote it, and for every run after the
   first of these. For an earlier run it is still code if that run's tree has it, with two
   exceptions. One is a file in a directory that the earlier run declared and wrote to as

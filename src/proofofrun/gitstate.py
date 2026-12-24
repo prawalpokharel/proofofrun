@@ -32,8 +32,8 @@ REF_PREFIX = "refs/proofofrun/trees/"
 # the file's own path, so restoring a tree never overwrites the file itself.
 HASHED_DIR = ".proofofrun/hashed/"
 _HASH = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")  # SHA-1, or SHA-256 where git uses that
-# What git add says about a file that it could not read or not store.
-_UNINDEXED = re.compile(r"unable to index file '(.+)'")
+# What git add says about a file that it could not read or not store, after the reason.
+_UNINDEXED = re.compile(r"(?:^error: (.+)\n)?^error: unable to index file '(.+)'$", re.MULTILINE)
 # And about something that it adds under no circumstances.
 _REFUSED = re.compile(
     r"^error: ('.+/' does not have a commit checked out|unable to add '.+' to index"
@@ -1050,7 +1050,13 @@ class Scratch:
                 # looking at it.
                 break
         said = _text(added.stderr)
-        failed, refused = _UNINDEXED.findall(said), _REFUSED.findall(said)
+        failed, refused = [], _REFUSED.findall(said)
+        for reason, path in _UNINDEXED.findall(said):
+            if not path.endswith("/"):
+                failed.append(path)
+            elif reason not in refused:
+                # Since version 2.53, git says it about a repository that it refuses, too.
+                refused.append(f"'{path}': {reason or 'git does not add it'}")
         lost = [path for path in failed if self._can_read(path)]
         if added.returncode >= 128 or lost or not (failed or refused):
             if lost:

@@ -447,6 +447,42 @@ def test_a_file_that_is_gone_again_is_not_unreadable(
     assert sandbox.train()["warnings"] == []
 
 
+@pytest.mark.parametrize(
+    ("first", "told"),
+    [
+        (
+            "error: 'scratch/' does not have a commit checked out\n",
+            "'scratch/' does not have a commit checked out",
+        ),
+        (
+            "error: cannot add a submodule of a different hash algorithm\n",
+            "'scratch/': cannot add a submodule of a different hash algorithm",
+        ),
+        ("warning: something else\n", "'scratch/': git does not add it"),
+    ],
+)
+def test_a_repository_that_git_refuses_in_the_words_of_version_2_53(
+    sandbox: Sandbox, monkeypatch: pytest.MonkeyPatch, first: str, told: str
+) -> None:
+    """It names the repository in a second line, as if it were a file. There was no code tree."""
+    whole = Repo.git
+
+    def git(self: Repo, *args: str, **options: Any) -> subprocess.CompletedProcess[bytes]:
+        proc = whole(self, *args, **options)
+        if args[0] == "add" and proc.returncode == 1:
+            proc.stderr = f"{first}error: unable to index file 'scratch/'\n".encode()
+        return proc
+
+    sandbox.write("scratch/a.py", "x = 1\n")
+    sandbox.git("init", "-q", cwd=sandbox.path / "scratch")
+    monkeypatch.setattr(Repo, "git", git)
+    receipt = sandbox.train()
+    assert receipt["git"] is not None, receipt["warnings"]
+    assert names(sandbox, receipt["git"]["tree"]) == ["emit.py", "train.py"]
+    assert receipt["warnings"][0].endswith(f"does not cover them: {told}"), receipt["warnings"]
+    assert receipt["git"]["nested_edits"] == ["scratch/a.py"]
+
+
 def test_a_tracked_folder_that_is_a_link_now(experiment: Sandbox) -> None:
     """git add refuses a file behind a link, so the receipt had no code tree at all."""
     experiment.write("exp/sub/helper.py", "x = 1\n")

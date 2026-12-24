@@ -35,12 +35,17 @@ jobs:
       - run: python -m pip install ".[dev]"
       - run: python -m pytest -rs
 
-  # Root can read files that an ordinary user cannot, and git treats it differently.
+  # Root can read files that an ordinary user cannot, and git treats it differently. These
+  # images also have older versions of git than the machines above.
   root:
-    name: pytest (as root in a Debian container)
+    name: pytest (as root in a Debian container, ${{ matrix.debian }})
     runs-on: ubuntu-latest
     timeout-minutes: 60
-    container: python:3.12-slim
+    strategy:
+      fail-fast: false
+      matrix:
+        debian: [bookworm, trixie]
+    container: python:3.12-slim-${{ matrix.debian }}
     steps:
       - run: |
           apt-get update
