@@ -1,0 +1,65 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "proofofrun"
+version = "0.1.0"
+description = "Run receipts for experiments, and a checker that traces the numbers in a write-up back to a receipt."
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Prawal Pokharel" }]
+keywords = ["reproducibility", "provenance", "experiments", "agents", "receipts", "research"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Science/Research",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Scientific/Engineering",
+    "Topic :: Software Development :: Quality Assurance",
+]
+dependencies = []
+
+[project.optional-dependencies]
+dev = ["pytest>=7", "ruff>=0.8"]
+
+[project.urls]
+Repository = "https://github.com/prawalpokharel/proofofrun"
+Issues = "https://github.com/prawalpokharel/proofofrun/issues"
+
+[project.scripts]
+proofofrun = "proofofrun.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# No .pytest_cache in the project folder.
+addopts = "-q -p no:cacheprovider"
+# After ten minutes in one test, print where it hangs. The slowest take seconds.
+faulthandler_timeout = 600
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+src = ["src", "tests"]
+cache-dir = "~/.cache/ruff"
+# Earlier versions of the number rules, kept byte for byte so the eval can be rerun.
+extend-exclude = ["eval/rules"]
+
+[tool.ruff.format]
+# The README and docs/ show recorded output and file contents. Leave them as recorded.
+exclude = ["*.md"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "C4", "RUF"]
+ignore = [
+    "SIM108", # a plain if/else is often clearer than a ternary
+]
