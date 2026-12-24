@@ -220,8 +220,8 @@ how to delete one.
 
 ## What was tested, and what was not
 
-- **Platforms.** [GitHub runs the test suite] on every push: on x86-64 Linux (Ubuntu
-  26.04, git 2.56) with Python 3.10 to 3.15, on arm64 Linux and on macOS 26 (Apple
+- **Platforms.** [GitHub runs the test suite] on every push to `main`: on x86-64 Linux
+  (Ubuntu 26.04, git 2.56) with Python 3.10 to 3.15, on arm64 Linux and on macOS 26 (Apple
   silicon) with Python 3.12, and as root in containers with Debian 12 and 13 (git 2.39 and
   2.47). On macOS it also passes with Python 3.10 and 3.13, and with git 2.39 and 2.43.
   Five tests are skipped on Linux, because they need a disk that takes two spellings of a
@@ -239,7 +239,7 @@ how to delete one.
   `srun` or `exec` had started left its receipt, also when the command died of the
   SIGTERM. On a plain line of the batch script SLURM can kill `run` before it has written
   one. No larger cluster was used. The jobs are in [tests/slurm], and GitHub runs them on
-  every push as well.
+  every push to `main` as well.
 - **Coding agents.** In six short trials, three Claude models followed an earlier and
   shorter version of the instructions that `proofofrun snippet` prints. All six reports
   pass `check --strict`, two of them after the agent corrected what it had flagged. No
