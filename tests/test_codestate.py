@@ -858,6 +858,52 @@ def test_a_sparse_checkout_with_new_files_outside_of_it(experiment: Sandbox) -> 
     assert stale(experiment, recorded.receipt) == "src/model.py"
 
 
+@pytest.mark.parametrize("old", [False, True], ids=["this git", "git before 2.34"])
+def test_an_edit_outside_of_a_sparse_checkout(
+    experiment: Sandbox, monkeypatch: pytest.MonkeyPatch, old: bool
+) -> None:
+    """git add passes over it without a word. The tree had the file as it is in the commit."""
+    whole = Repo.git
+    refused: list[str] = []
+
+    def git(self: Repo, *args: str, **options: Any) -> subprocess.CompletedProcess[bytes]:
+        if old and args[0] == "add" and "--sparse" in args:
+            refused.append(args[0])
+            error = b"error: unknown option `sparse'\nusage: git add [<options>]\n"
+            return subprocess.CompletedProcess(args, 129, b"", error)
+        if old and args[0] == "add":  # an old version updates such a file without the option
+            args = ("add", "--sparse", *args[1:])
+        return whole(self, *args, **options)
+
+    experiment.write("src/model.py", "acc = 0.5\n")
+    experiment.write("data/large.csv", "1\n")
+    experiment.commit("more")
+    experiment.git("sparse-checkout", "set", "src")
+    without = experiment.run(*WRITES_MODEL).receipt
+    monkeypatch.setattr(Repo, "git", git)
+    experiment.write("exp/train.py", "lr = 0.5\n")
+    receipt = experiment.run(*WRITES_MODEL).receipt
+    assert experiment.git("show", f"{receipt['git']['tree']}:exp/train.py") == "lr = 0.5"
+    assert "data/large.csv" in names(experiment, receipt["git"]["tree"])
+    assert not (experiment.path / "data").exists()
+    traced(experiment, receipt)
+    assert stale(experiment, without) == "exp/train.py"
+    experiment.write("exp/train.py", "lr = 0.9\n")
+    assert stale(experiment, receipt) == "exp/train.py"
+    assert bool(refused) is old
+
+
+def test_a_command_that_makes_it_a_sparse_checkout(experiment: Sandbox) -> None:
+    experiment.write("src/model.py", "acc = 0.5\n")
+    experiment.write("data/large.csv", "1\n")
+    experiment.commit("more")
+    makes_it = "subprocess.run(['git', 'sparse-checkout', 'set', 'src'], check=True)"
+    code = f"import os, subprocess; {makes_it}; os.mkdir('data'); open('data/new.py', 'w')"
+    recorded = experiment.run("--", PY, "-c", code)
+    assert recorded.code == 0 and "could not be hashed after the run" not in recorded.err
+    assert "data/new.py" in recorded.receipt["git"]["changed_during_run"]
+
+
 def test_the_project_itself_as_an_input(experiment: Sandbox) -> None:
     """Its hash covers the new receipt as well, so it could never be verified."""
     recorded = experiment.run("--input", ".", "--input", "exp/data.csv", *WRITES_MODEL)

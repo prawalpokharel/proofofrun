@@ -788,7 +788,8 @@ class Repo:
         return self.git("cat-file", "-e", f"{commit}:{path}", check=False).returncode == 0
 
     @cached_property
-    def _sparse(self) -> bool:
+    def sparse(self) -> bool:
+        """Is this a sparse checkout, which has only some of the tracked files on disk?"""
         setting = self.git("config", "--type=bool", "core.sparseCheckout", check=False)
         return setting.stdout.strip() == b"true"
 
@@ -800,7 +801,7 @@ class Repo:
         """
         if tag not in (b"S", b"s") or os.path.lexists(self.root / os.fsdecode(path)):
             return False
-        return self._sparse
+        return self.sparse
 
     def skipped(self) -> list[str]:
         """Files whose index entry tells git to skip them, also if they are gone.
@@ -1035,15 +1036,19 @@ class Scratch:
         before, so that is a GitError.
         """
         options = ("--ignore-errors", *options)
-        sparse: tuple[str, ...] = ()
+        # git add leaves out what is on disk outside of a sparse checkout, unless it is told
+        # that this is meant. About an edited file it does not even say so.
+        sparse = ("--sparse",) if self.repo.sparse else ()
         for _ in range(_TRIES):
             command = ("add", "-A", *options, *sparse, "--", *specs)
             added = self._git(*command, index=index, check=False, extra=extra)
             if added.returncode == 0:
                 return []
-            if not sparse and b"sparse-checkout" in added.stderr:
-                # There is a file outside the sparse checkout. git wants to be told that
-                # this is meant.
+            if sparse and added.returncode == 129:
+                # Before version 2.34, git had no such option, and left nothing out.
+                sparse = ()
+            elif not sparse and b"sparse-checkout" in added.stderr:
+                # It became one during the run.
                 sparse = ("--sparse",)
             elif b"No such file" not in added.stderr and b"short read" not in added.stderr:
                 # Otherwise another program took a file away, or emptied it, while git was
