@@ -659,6 +659,20 @@ def test_an_ignore_pattern_that_hides_an_edit_to_tracked_code_is_named(sandbox: 
     ) in out
 
 
+def test_an_edited_report_is_not_named_as_hidden_code(sandbox: Sandbox) -> None:
+    """With *.md in .proofofrun/ignore, each check of an edited write-up named the write-up."""
+    sandbox.write(".proofofrun/ignore", "*.md\n")
+    sandbox.write("report.md", "Accuracy\n")
+    sandbox.write("prompt.md", "Be brief.\n")
+    sandbox.commit("write-up")
+    tag = sandbox.tag(sandbox.train())
+    code, out = sandbox.check(f"Accuracy is 0.81 {tag}.\n")
+    assert (code, "note:" in out) == (0, False), out
+    sandbox.write("prompt.md", "Be long.\n")
+    code, out = sandbox.check(f"Accuracy is 0.81 {tag}.\n")
+    assert code == 0 and "hidden by ignore patterns: prompt.md (pattern *.md). check" in out, out
+
+
 def test_a_number_from_a_different_run_than_the_one_cited(sandbox: Sandbox) -> None:
     first = sandbox.emit('{"accuracy": 0.71}').receipt
     second = sandbox.emit('{"accuracy": 0.84}').receipt

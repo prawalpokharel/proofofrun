@@ -1255,13 +1255,14 @@ class Checker:
 
 
 def _edits_now(
-    repo: Repo, patterns: list[str], receipts: list[dict[str, Any]], outputs: Outputs
+    repo: Repo, patterns: list[str], receipts: list[dict[str, Any]], exempt: Exempt
 ) -> list[str]:
     """Notes about edits in the working tree that no verdict can show.
 
     They are edits to tracked files that an ignore pattern hides, and edits inside a
     submodule or a clone, of which a tree has only the commit. The patterns are the
-    project's own and those that any receipt recorded.
+    project's own and those that any receipt recorded. The write-ups that are being checked
+    are not code, with or without a pattern, so an edit to one is not named.
     """
     every = list(patterns)
     for receipt in receipts:
@@ -1271,8 +1272,10 @@ def _edits_now(
     excludes = Excludes(paths=(STORE_DIRNAME,), ignore=tuple(every))
     try:
         seen, hidden = repo.split_changes(excludes)
+        hidden = [change for change in hidden if change.path not in exempt.reports]
         nested = repo.nested_edits(seen, excludes)
-        nested = [path for path in nested if is_source(path) or not outputs.writers_of(path)]
+        written = exempt.outputs.writers_of
+        nested = [path for path in nested if is_source(path) or not written(path)]
     except GitError as error:
         return [f"edits that an ignore pattern hides could not be listed ({error})"]
     notes = []
@@ -1438,7 +1441,7 @@ def check_reports(
             f"{listed(judge.unreadable)}"
         )
     if project.repo is not None:
-        result.notes.extend(_edits_now(project.repo, patterns, receipts, exempt.outputs))
+        result.notes.extend(_edits_now(project.repo, patterns, receipts, exempt))
     used = {finding.receipt for finding in result.findings if finding.receipt}
     backing = [receipt for receipt in receipts if receipt["id"] in used]
     result.notes.extend(_notes_on(backing, checker.aside))
