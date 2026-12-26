@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any, TextIO
 
 from . import __version__
-from .check import CheckResult, ReportError, check_reports
+from .check import CheckResult, ReportError, check_reports, cites_a_run
 from .gitstate import GitError
 from .receipts import STORE_DIRNAME, ReceiptError, Store, as_json, listed, one_line, short
 from .record import (
@@ -152,6 +152,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="path pattern whose changes do not make a receipt stale (repeatable)",
     )
     check.add_argument(
+        "--skip-untagged",
+        action="store_true",
+        help="leave out the reports that have no [run:...] tag, as if they were not named",
+    )
+    check.add_argument(
         "-v",
         "--verbose",
         action="store_true",
@@ -248,8 +253,17 @@ def _cmd_check(args: argparse.Namespace, cwd: Path) -> int:
         if not (cwd / report).is_file():
             _say(f"proofofrun: {report}: no such file", sys.stderr)
             return 2
-    project = find_project(cwd)
-    result = check_reports(reports, project, cwd, strict=args.strict, ignore=args.ignore)
+    untagged: list[str] = []
+    if args.skip_untagged:
+        untagged = [str(report) for report in reports if not cites_a_run(cwd / report, str(report))]
+        reports = [report for report in reports if str(report) not in untagged]
+    if reports:
+        project = find_project(cwd)
+        result = check_reports(reports, project, cwd, strict=args.strict, ignore=args.ignore)
+    else:
+        result = CheckResult()
+    if untagged:
+        result.notes.append(f"left out, because it has no [run:...] tag: {listed(untagged)}")
     if args.json:
         payload = {
             "ok": result.ok,

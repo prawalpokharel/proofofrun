@@ -1,0 +1,32 @@
+name: proofofrun check
+description: Check that the numbers in a write-up come from recorded runs of the code as it is now.
+inputs:
+  reports:
+    description: >-
+      The write-ups to check, one path or pattern per line. In a pattern, * stops at a slash
+      and ** does not.
+    required: true
+  options:
+    description: More options for proofofrun check --strict, for example --ignore docs
+    default: ""
+  version:
+    description: The version of proofofrun to install from PyPI
+    default: "0.1.0"
+  working-directory:
+    description: The folder that the paths start from, if it is not the workspace
+    default: "."
+runs:
+  using: composite
+  steps:
+    - shell: sh
+      env:
+        INPUT_REPORTS: ${{ inputs.reports }}
+        INPUT_OPTIONS: ${{ inputs.options }}
+        INPUT_VERSION: ${{ inputs.version }}
+        INPUT_DIRECTORY: ${{ inputs.working-directory }}
+      run: |
+        if ! python3 -c 'import sys; sys.exit(sys.version_info < (3, 10))'; then
+          echo "::error title=proofofrun::It needs Python 3.10 or newer as python3. Put actions/setup-python before this step."
+          exit 2
+        fi
+        python3 -I "$GITHUB_ACTION_PATH/action.py"

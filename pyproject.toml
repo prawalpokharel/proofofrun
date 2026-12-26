@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "proofofrun"
-version = "0.1.0"
+version = "0.2.0.dev0"
 description = "Run receipts for experiments, and a checker that traces the numbers in a write-up back to a receipt."
 readme = "README.md"
 requires-python = ">=3.10"

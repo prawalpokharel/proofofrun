@@ -56,6 +56,10 @@ jobs:
           git --version
           python --version
           id
+      # The checkout belongs to another user here, and git refuses to read it.
+      - uses: ./
+        with:
+          reports: LICENSE
       - run: python -m pip install --root-user-action=ignore ".[dev]"
       - run: python -m pytest -rs
 
@@ -75,6 +79,57 @@ jobs:
           docker run --rm --init --hostname node1 -v "$PWD:/src:ro" --cgroupns private
           --cap-add SYS_ADMIN --security-opt apparmor=unconfined
           proofofrun-slurm bash /src/tests/slurm/run.sh ${{ matrix.track }}
+
+  # The action as a workflow uses it, on the clone of a small project. One write-up there has
+  # to pass, and one has to fail. The hook gets the same two.
+  action:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      # GitHub is the remote here. LICENSE has no number to check.
+      - uses: ./
+        with:
+          reports: LICENSE
+      - run: test "$(git rev-parse --is-shallow-repository)" = false
+      - name: Make the example, and a wheel of this commit
+        id: example
+        run: |
+          python3 -m venv "$RUNNER_TEMP/tools"
+          PATH="$RUNNER_TEMP/tools/bin:$PATH"
+          python -m pip install --quiet . pre-commit
+          python -m pip wheel --quiet --no-deps --wheel-dir "$RUNNER_TEMP/wheels" .
+          sh tests/action/example.sh "$RUNNER_TEMP/example"
+          proofofrun --version | sed 's/.* /version=/' >> "$GITHUB_OUTPUT"
+      # The version on PyPI, which the action installs unless it is told another one.
+      - uses: ./
+        with:
+          reports: report.md
+          working-directory: ${{ runner.temp }}/example/clone
+      # The version of this commit.
+      - run: |
+          echo "PIP_NO_INDEX=1" >> "$GITHUB_ENV"
+          echo "PIP_FIND_LINKS=$RUNNER_TEMP/wheels" >> "$GITHUB_ENV"
+      - uses: ./
+        with:
+          reports: report.md
+          version: ${{ steps.example.outputs.version }}
+          working-directory: ${{ runner.temp }}/example/clone
+      - uses: ./
+        id: dropped
+        continue-on-error: true
+        with:
+          reports: "*.md"
+          version: ${{ steps.example.outputs.version }}
+          working-directory: ${{ runner.temp }}/example/clone
+      - run: test "${{ steps.dropped.outcome }}" = failure
+      - name: The hook, as pre-commit runs it
+        run: |
+          unset PIP_NO_INDEX PIP_FIND_LINKS
+          PATH="$RUNNER_TEMP/tools/bin:$PATH"
+          cd "$RUNNER_TEMP/example/clone"
+          pre-commit try-repo "$GITHUB_WORKSPACE" proofofrun-check --files report.md
+          ! pre-commit try-repo "$GITHUB_WORKSPACE" proofofrun-check --files dropped.md
 
   # Builds the package the way a release does, installs the wheel and uses it.
   package:

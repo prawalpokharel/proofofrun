@@ -1,0 +1,8 @@
+- id: proofofrun-check
+  name: proofofrun check
+  description: Checks that the numbers in a write-up with [run:...] tags come from recorded runs.
+  entry: proofofrun check --strict --skip-untagged
+  language: python
+  types: [markdown]
+  # One process hashes the code once.
+  require_serial: true

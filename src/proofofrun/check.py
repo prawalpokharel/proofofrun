@@ -1369,6 +1369,20 @@ def _read_report(path: Path, shown: str) -> str:
     return text
 
 
+def cites_a_run(path: Path, shown: str) -> bool:
+    """Is there a ``[run:...]`` tag in this report, or a comment that names a run?
+
+    One in code is an example and does not count. A tag that is cut off counts, and so does
+    one in a part that cannot be read, because check has something to say about both.
+    """
+    raw = path.read_bytes()
+    if b"[run:" not in raw and b"proofofrun:" not in raw:
+        return False  # whatever its encoding is
+    text = _read_report(path, shown)
+    report = parse_report(text)
+    return report.cites or bool(report.unclosed and "[run:" in text)
+
+
 def _about_idle_tags(idle: list[tuple[int, Citation]]) -> tuple[list[str], list[str]]:
     """What to say about the tags that name a value but have no number, and about the others.
 

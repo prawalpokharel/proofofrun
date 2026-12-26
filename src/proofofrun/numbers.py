@@ -577,6 +577,8 @@ class Report:
     unclosed: list[str] = field(default_factory=list)
     # The tags that no number was found for, each with its line.
     idle: list[tuple[int, Citation]] = field(default_factory=list)
+    # Is there a tag, a whole one or one that is cut off, or a comment that names a run?
+    cites: bool = False
 
 
 @dataclass
@@ -1582,6 +1584,7 @@ def parse_report(text: str) -> Report:
         code_here = code.pop(index, [])
         buffer = list(original)
         ignore_here = _strip_comments(buffer, code_here, state, line, report.notes)
+        report.cites = report.cites or state.default_run is not None
         stripped = "".join(buffer)
         if _is_empty(stripped):
             if ignore_here:
@@ -1599,6 +1602,7 @@ def parse_report(text: str) -> Report:
         if link:
             state.paragraph = False
         masked, citations, broken = _mask_line(stripped, code_here, starts_item, link, labels)
+        report.cites = report.cites or bool(citations or broken)
         for tag in broken:
             report.notes.append(f"line {line}: {tag!r} is not a valid receipt tag")
 

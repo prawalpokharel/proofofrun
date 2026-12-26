@@ -1,14 +1,16 @@
 # proofofrun reference
 
-This page covers every command and option of proofofrun 0.1.0, what a receipt contains,
-and the rules `check` uses. The [README](../README.md) is the short introduction.
-[eval.md](eval.md) says how well the number rules read real write-ups.
+This page covers every command and option of proofofrun, what a receipt contains, and the
+rules `check` uses. The version on PyPI is 0.1.0. What is newer than that is marked. The
+[README](../README.md) is the short introduction. [eval.md](eval.md) says how well the
+number rules read real write-ups.
 
 - [Recording a run](#recording-a-run)
 - [Checking a write-up](#checking-a-write-up)
 - [Verifying receipts](#verifying-receipts)
 - [Using it with a coding agent](#using-it-with-a-coding-agent)
 - [Sharing receipts](#sharing-receipts)
+- [On GitHub and before each commit](#on-github-and-before-each-commit)
 
 ## Recording a run
 
@@ -731,6 +733,13 @@ first, as in `proofofrun check -v report.md | head -2`, so use its exit status w
 such a pipe. `--ignore GLOB` adds a pattern to those in `.proofofrun/ignore`, for that
 invocation only.
 
+`--skip-untagged` leaves out the reports that have no `[run:...]` tag and no comment with
+a `run=<id>`, and prints a note with their names. It is meant for a hook that gets every
+Markdown file of a commit. A tag in code is an example and does not count. One that is cut
+off does. A report that is left out is treated as if it was not named, so a change to it
+counts as a change of the code unless `.proofofrun/ignore` has it. This option is newer
+than 0.1.0.
+
 `--json` prints one JSON object. `ok` says whether `check` passes, and `receipts` how many
 receipts it has read. `findings` has an entry for each number, with its place, its text
 and its `status`. That is the word in the second column above, or `ok`, or `skipped` if a
@@ -743,7 +752,7 @@ that the terminal's encoding does not have is printed as an escape too.
 
 ### When the code cannot be compared
 
-`STALE` and `WRONG CODE` come from comparing two code trees. In four cases there is
+`STALE` and `WRONG CODE` come from comparing two code trees. In five cases there is
 nothing to compare. `check` then prints a note and passes the number on its value alone,
 with `--strict` as well:
 
@@ -753,21 +762,42 @@ with `--strict` as well:
   git failed while the tree was being hashed;
 - the run was made on uncommitted code and its snapshot is not in this repository. It was
   recorded with `--no-snapshot`, it was over the snapshot limit, or this is a clone that
-  has not fetched it.
+  has not fetched it;
+- the run was made on a commit that is not in this repository. That happens after a squash
+  merge, which leaves the commits of a pull request on no branch, so that a new clone does
+  not get them.
 
 A number whose tag or comment names a commit is treated more strictly. In the first three
 cases it is flagged as `WRONG CODE`, because the run cannot be tied to that commit. In the
-fourth it is flagged unless the receipt's tree is the tree of that commit. Read the notes
-before trusting an `OK`.
+other two it is flagged unless the receipt's tree is the tree of that commit. Read the
+notes before trusting an `OK`.
+
+In the last case, `git fetch origin <commit>` gets the commit if the remote still has it.
+It wants the whole hash, which `proofofrun show --json <id>` prints under `git`. In this
+new clone, `train.py` was changed after a squash merge:
+
+```text
+$ proofofrun check --strict better.md
+note: run aa591f9177c6 was made from tree b0b548e777, which is not stored in this repository, so code changes since the run are unchecked
+1 number checked against 2 receipts: 1 traced, 0 with a problem.
+OK
+$ git fetch -q origin fcd723626d9a161b43e2a4dfb43bd345ec3170f6
+$ proofofrun check --strict better.md
+better.md:1:13  STALE  0.875  the code changed after run aa591f9177c6: train.py
+note: a STALE number was measured on code that has changed since. Run it again, or say which version it is about with [run:<id>@<commit>]. List a file in .proofofrun/ignore only if it cannot affect a result: a pattern there hides real code changes as well
+1 number checked against 2 receipts: 0 traced, 1 with a problem.
+FAILED
+```
 
 If git fails while `check` compares, for example because the disk is full or because a
 part of a stored tree is gone, that is a note as well, but `--strict` prints it as
 `NOT CHECKED` and fails. The same goes for a run on a commit that a shallow clone does not
-have. CI services make such clones. On GitHub, give `actions/checkout` the setting
-`fetch-depth: 0`. In a clone that is there already, `git fetch --unshallow` gets the older
-commits. `check` and `verify` hash the working tree in the temporary folder. That takes as
-much space as the files in it that git does not have, so put large data in `.gitignore`.
-If the temporary folder is inside the project, they use a folder in `.git`.
+have. CI services make such clones. On GitHub, use [the action](#the-github-action), or
+give `actions/checkout` the setting `fetch-depth: 0`. In a clone that is there already,
+`git fetch --unshallow` gets the older commits. `check` and `verify` hash the working tree
+in the temporary folder. That takes as much space as the files in it that git does not
+have, so put large data in `.gitignore`. If the temporary folder is inside the project,
+they use a folder in `.git`.
 
 `run` keeps a few files in the temporary folder while the command runs, and some systems
 delete old files there. `run` makes them again. With `--no-snapshot` it then cannot
@@ -976,3 +1006,105 @@ and of a container image that is a file, and the full path of any declared file 
 outside the project. The hash that replaces the host name is short and has no salt, so
 someone who can guess the name can confirm it. The log is stored as the command printed
 it, with `--private` as well.
+
+## On GitHub and before each commit
+
+### The GitHub Action
+
+```yaml
+# .github/workflows/write-ups.yml
+on: [push, pull_request]
+jobs:
+  write-ups:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: prawalpokharel/proofofrun@main
+        with:
+          reports: |
+            report.md
+            results/**/*.md
+```
+
+The action installs proofofrun and runs `check --strict` on the write-ups. The step fails
+if `check` does, and what `check` prints is at the end of its log.
+
+| Input | Default | Meaning |
+| --- | --- | --- |
+| `reports` | none, it is required | The write-ups, one path or pattern per line. In a pattern, `*` stops at a slash and `**` does not. |
+| `options` | none | More options for `check`, for example `--ignore docs`. |
+| `version` | `0.1.0` | The version of proofofrun to install from PyPI. |
+| `working-directory` | `.` | The folder that the paths start from, if it is not the workspace. |
+
+It looks for write-ups among the files that git tracks. A line that matches none of them
+is an error, because a misspelled name would otherwise pass as a check of nothing. Every
+number that `check` reads in these files needs a tag, so do not name a README that cites
+no run.
+
+`actions/checkout` gets the newest commit alone. The action first gets from `origin` what
+`check` compares it with:
+
+- the history and the tags, if the clone is shallow;
+- the snapshots of the runs that the write-ups cite. You have to push them, as [Sharing
+  receipts](#sharing-receipts) shows. A number from uncommitted code passes with a note if
+  the snapshot is not there;
+- the commits of those runs that are on no branch, as after a squash merge. A commit that
+  the remote does not have is left out, and `check` prints a note about it.
+
+Here somebody changed `train.py` after the run and pushed that, and nothing else. In a
+clone made with the git commands of `actions/checkout`, the action ended with:
+
+```text
+report.md:1:13  STALE  0.81  the code changed after run 280d8cc877fc: train.py
+report.md:1:49  STALE  160  the code changed after run 280d8cc877fc: train.py
+note: a STALE number was measured on code that has changed since. Run it again, or say which version it is about with [run:<id>@<commit>]. List a file in .proofofrun/ignore only if it cannot affect a result: a pattern there hides real code changes as well
+2 numbers checked against 1 receipt: 0 traced, 2 with a problem.
+FAILED
+```
+
+What to know before you use it:
+
+- Give it a job of its own, and put it right after `actions/checkout`. A file that another
+  step makes counts as a change of the code if git does not ignore it.
+- For a pull request, GitHub checks out the merge with its base. If the code on the base
+  has changed since the run, the number is stale there.
+- It needs neither submodules nor the content of Git LFS files, so `actions/checkout` can
+  leave them out, as it does by default. A submodule or an LFS file that has changed since
+  the run makes the number stale all the same.
+- If you give `actions/checkout` the setting `sparse-checkout`, name `.proofofrun` there.
+- It does not look for snapshots in a fork.
+- In a private repository, `actions/checkout` has to leave its credentials in place. It
+  does, unless `persist-credentials` is `false`.
+- It needs Python 3.10 or newer as `python3`, and in a container git 2.38 or newer. It
+  stops on Windows, where proofofrun was never tried.
+- `main` is the newest version of the action. To stay with one version, put the hash of a
+  commit in its place.
+
+[What was tested](../README.md#what-was-tested-and-what-was-not) says how the action was
+tried so far.
+
+### The hook for pre-commit
+
+```yaml
+# .pre-commit-config.yaml
+repos:
+  - repo: https://github.com/prawalpokharel/proofofrun
+    rev: main
+    hooks:
+      - id: proofofrun-check
+```
+
+`pre-commit autoupdate` replaces `main` with the hash of the newest commit, because
+[pre-commit](https://pre-commit.com) does not follow a branch. `pre-commit install` then
+sets the hook up. It runs `check --strict --skip-untagged` on the Markdown files of each
+commit. pre-commit installs proofofrun from this repository, at the commit that `rev`
+names, and not from PyPI.
+
+- A commit that changes only the code has no write-up to check. The action finds the
+  numbers that it makes stale.
+- The hook finds receipts on the disk, whether or not they are in the commit. Commit
+  `.proofofrun/` as well.
+- pre-commit puts edits that are not part of the commit aside while a hook runs. So a
+  number from code with such an edit is `STALE`. A file that git does not track yet stays
+  where it is, and the hook passes a number from it although the commit does not have the
+  file. The action finds that if the snapshot of the run is pushed.

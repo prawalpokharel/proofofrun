@@ -100,3 +100,30 @@ def test_the_words_that_the_reference_lists() -> None:
     lists = re.findall(r"(?:label words, in upper or lower case,|of software) are: ([^.]*)\.", text)
     assert len(lists) == 2
     assert {word for part in lists for word in part.split(", ")} == LABEL_WORDS
+
+
+def test_the_inputs_of_the_action_that_the_reference_lists() -> None:
+    page = (ROOT / "docs" / "reference.md").read_text(encoding="utf-8")
+    section = page[page.index("### The GitHub Action") : page.index("### The hook for pre-commit")]
+    rows = re.findall(r"(?m)^\| `([\w-]+)` \| (?:none.*?|`(.+?)`) \| ", section)
+    action = (ROOT / "action.yml").read_text(encoding="utf-8")
+    inputs = re.split(r"(?m)^  ([\w-]+):\n", action[: action.index("\nruns:")])[1:]
+    defaults = [re.findall(r'(?m)^    default: "(.*)"$', body) for body in inputs[1::2]]
+    assert len(rows) == 4
+    assert rows == [
+        (name, "".join(found)) for name, found in zip(inputs[::2], defaults, strict=True)
+    ]
+
+
+@pytest.mark.parametrize("name", ["README.md", "docs/reference.md"])
+def test_the_examples_for_github_and_pre_commit(name: str) -> None:
+    """A wrong name in one of them would only show when somebody copies it."""
+    page = (ROOT / name).read_text(encoding="utf-8")
+    workflow, hook = re.findall(r"(?s)```yaml\n(.*?)```", page)[-2:]
+    assert "- uses: actions/checkout@" in workflow
+    after = workflow[workflow.index("- uses: prawalpokharel/proofofrun@") :]
+    given = re.findall(r"(?m)^          ([\w-]+):", after)
+    known = re.findall(r"(?m)^  ([\w-]+):$", (ROOT / "action.yml").read_text(encoding="utf-8"))
+    assert given and set(given) <= set(known)
+    ids = re.findall(r"(?m)^- id: (.+)$", (ROOT / ".pre-commit-hooks.yaml").read_text())
+    assert re.findall(r"(?m)^      - id: (.+)$", hook) == ids

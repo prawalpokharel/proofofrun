@@ -1,3 +1,5 @@
+# The tests read these.
+include action.yml action.py .pre-commit-hooks.yaml
 graft tests
 graft examples
 graft docs

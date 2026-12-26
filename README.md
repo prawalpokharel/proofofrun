@@ -22,12 +22,12 @@ file, or no run at all.
 python -m pip install proofofrun
 ```
 
-This is version 0.1.0, a first version. It needs Python 3.10 or newer and has no
-dependencies. It uses git to record the code. Outside a git repository it still records
-runs, but not the code they ran on. It catches mistakes and stale state. It does not stop
-someone who controls the machine from forging a receipt, and it cannot tell a made-up
-number from a real one when a run happens to have recorded that value. See [What it
-catches, and what it does not](#what-it-catches-and-what-it-does-not).
+The version on PyPI is 0.1.0, a first version. proofofrun needs Python 3.10 or newer and
+has no dependencies. It uses git to record the code. Outside a git repository it still
+records runs, but not the code they ran on. It catches mistakes and stale state. It does
+not stop someone who controls the machine from forging a receipt, and it cannot tell a
+made-up number from a real one when a run happens to have recorded that value. See [What
+it catches, and what it does not](#what-it-catches-and-what-it-does-not).
 
 ## Try it
 
@@ -142,6 +142,58 @@ changes.
 agent. [docs/reference.md] covers every option, what a receipt contains, which numbers are
 checked, tags, verdicts, and how to share receipts.
 
+## On GitHub and before each commit
+
+This workflow runs `check --strict` on GitHub, on every push and pull request. It fails if
+the check does:
+
+```yaml
+# .github/workflows/write-ups.yml
+on: [push, pull_request]
+jobs:
+  write-ups:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: prawalpokharel/proofofrun@main
+        with:
+          reports: report.md
+```
+
+`actions/checkout` gets the newest commit alone, so the action first gets the rest that
+`check` needs, such as the history and the snapshots that you have pushed.
+
+With [pre-commit](https://pre-commit.com), a hook checks the Markdown files of each commit
+that have a `[run:...]` tag. Put this in `.pre-commit-config.yaml`, and run
+`pre-commit autoupdate`, which replaces `main` with the newest commit there, and
+`pre-commit install`:
+
+```yaml
+repos:
+  - repo: https://github.com/prawalpokharel/proofofrun
+    rev: main
+    hooks:
+      - id: proofofrun-check
+```
+
+In a real run, the hook stopped this commit:
+
+```text
+$ cat report.md
+Accuracy is 0.93 [run:280d8cc877fc#accuracy] on 160 test items [run:280d8cc877fc#n_test].
+$ git commit -m report
+proofofrun check.........................................................Failed
+- hook id: proofofrun-check
+- exit code: 1
+
+report.md:1:13  MISMATCH  0.93  run 280d8cc877fc has accuracy = 0.8125 in results.json, which does not round to 0.93
+2 numbers checked against 1 receipt: 1 traced, 1 with a problem.
+FAILED
+```
+
+The hook has nothing to check in a commit that changes only the code. The action then
+finds the numbers that have become stale. [GitHub and pre-commit] has the details.
+
 ## What it catches, and what it does not
 
 It catches mistakes and stale state:
@@ -228,6 +280,11 @@ how to delete one.
   name for the same file. As root, eleven more are skipped, because they need a file or a
   folder that root has no access to. Two tests ask git for German messages. git gave them
   on macOS and printed English in a Debian container. Nothing was run on Windows.
+- **The action and the hook.** GitHub has not run the action yet. The test suite runs its
+  script in clones made with the git commands of `actions/checkout`, from a remote on the
+  same disk. On a Mac it also completed a clone of this repository from GitHub. No
+  snapshot was ever pushed to GitHub, and no private repository was tried. The hook ran
+  with pre-commit 4.7.0 on a Mac, in real commits.
 - **Containers.** Docker detection ran in a real container, as shown under [In a
   container]. Podman, Kubernetes, Apptainer and Modal were tested only against fixture
   files and environment variables that imitate what each shows from the inside.
@@ -298,6 +355,7 @@ MIT. See [LICENSE].
 [The reference]: https://github.com/prawalpokharel/proofofrun/blob/main/docs/reference.md#how-the-code-tree-is-hashed
 [docs/eval.md]: https://github.com/prawalpokharel/proofofrun/blob/main/docs/eval.md
 [Sharing receipts]: https://github.com/prawalpokharel/proofofrun/blob/main/docs/reference.md#sharing-receipts
+[GitHub and pre-commit]: https://github.com/prawalpokharel/proofofrun/blob/main/docs/reference.md#on-github-and-before-each-commit
 [In a container]: https://github.com/prawalpokharel/proofofrun/blob/main/docs/reference.md#in-a-container
 [The trials]: https://github.com/prawalpokharel/proofofrun/blob/main/docs/reference.md#using-it-with-a-coding-agent
 [GitHub runs the test suite]: https://github.com/prawalpokharel/proofofrun/actions/workflows/tests.yml

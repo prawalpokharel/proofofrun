@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import time
 from pathlib import Path
@@ -13,6 +14,7 @@ import pytest
 from conftest import PY, TRAIN, Sandbox
 from proofofrun.check import TreeJudge
 from proofofrun.gitstate import GitError, Repo, Scratch
+from proofofrun.snippet import AGENT_SNIPPET
 
 PATCHED = TRAIN.replace("% 16 < 13", "% 16 < 14")  # scores 0.875 where TRAIN scores 0.8125
 
@@ -913,6 +915,88 @@ def test_several_reports_at_once(sandbox: Sandbox) -> None:
     assert "b.md:1:10  NO RECEIPT  0.99" in out and "a.md:" not in out
     code, _, err = sandbox.cli("check", "a.md", "absent.md")
     assert code == 2 and "absent.md: no such file" in err
+
+
+@pytest.mark.parametrize(
+    ("text", "left_out"),
+    [
+        ("Use 12.5 threads.\n", True),
+        (f"Use 12.5 threads.\n\n{AGENT_SNIPPET}", True),  # it has tags in code, as examples
+        ("```\n0.81 [run:3fa9c1d2a0b4]\n```\nUse 12.5 threads.\n", True),
+        ("Accuracy is 12.5 TAG.\n", False),
+        ("Accuracy is 12.5 [run:3fa.\n", False),  # cut off
+        ("<!-- proofofrun: run=ID -->\nAccuracy is 12.5.\n", False),
+        ("```\ncode\n\nAccuracy is 12.5 TAG.\n", False),  # nobody closes the block
+    ],
+)
+def test_which_reports_have_no_tag(sandbox: Sandbox, text: str, left_out: bool) -> None:
+    """A commit hook gets every Markdown file of a commit, and most of them cite no run."""
+    receipt = sandbox.train()
+    text = text.replace("TAG", sandbox.tag(receipt)).replace("ID", receipt["id"])
+    assert sandbox.check(text, "--strict")[0] == 1
+    code, out = sandbox.check(text, "--strict", "--skip-untagged")
+    if left_out:
+        assert out == (
+            "note: left out, because it has no [run:...] tag: report.md\n"
+            "0 numbers checked against 0 receipts: 0 traced, 0 with a problem.\nOK\n"
+        )
+    else:
+        assert "left out" not in out
+    assert code == (0 if left_out else 1)
+
+
+def test_a_report_without_a_tag_can_have_any_encoding(sandbox: Sandbox) -> None:
+    tag = sandbox.tag(sandbox.train())
+    report = sandbox.path / "report.md"
+    for text, expected in (("caf\xe9 12.5\n", 0), (f"caf\xe9 12.5 {tag}\n", 2)):
+        report.write_bytes(text.encode("latin-1"))
+        code, _, err = sandbox.cli("check", "--strict", "--skip-untagged", "report.md")
+        assert (code, "is not UTF-8 text" in err) == (expected, expected == 2)
+
+
+def test_a_report_that_is_left_out_can_be_code(sandbox: Sandbox) -> None:
+    """A prompt is a Markdown file too. If it is not checked, an edit to it has to count."""
+    sandbox.write("prompt.md", "Be brief.\n")
+    sandbox.commit("prompt")
+    tag = sandbox.tag(sandbox.train())
+    sandbox.write("prompt.md", "Be long.\n")
+    sandbox.write("report.md", f"Accuracy is 0.81 {tag}.\n")
+    named = ("check", "report.md", "prompt.md")
+    assert sandbox.cli(*named)[0] == 0
+    code, out, _ = sandbox.cli(*named, "--skip-untagged")
+    assert code == 1
+    assert "report.md:1:13  STALE  0.81  the code changed after run" in out
+    assert "note: left out, because it has no [run:...] tag: prompt.md\n" in out
+    code, out, _ = sandbox.cli(*named, "--skip-untagged", "--json")
+    payload = json.loads(out)
+    assert (code, payload["ok"], payload["receipts"]) == (1, False, 1)
+    assert "left out, because it has no [run:...] tag: prompt.md" in payload["notes"]
+
+
+def test_the_hook_for_pre_commit(sandbox: Sandbox) -> None:
+    """pre-commit gives the Markdown files of a commit to the entry in this file."""
+    hooks = (Path(__file__).resolve().parents[1] / ".pre-commit-hooks.yaml").read_text()
+    entry = re.search(r"^  entry: proofofrun (.+)$", hooks, re.M)
+    assert entry is not None and "\n  types: [markdown]\n" in hooks
+    changed = "git diff --cached --name-only --diff-filter=ACMR -z -- '*.md'"
+    command = f'{changed} | xargs -0 "{PY}" -m proofofrun {entry.group(1)}'
+    sandbox.write(".git/hooks/pre-commit", f"#!/bin/sh\n{command}\n").chmod(0o755)
+    sandbox.write(".proofofrun/ignore", "*.md\n")
+    tag = sandbox.tag(sandbox.train())
+
+    def commit(name: str, text: str) -> tuple[int, str]:
+        sandbox.write(name, text)
+        sandbox.git("add", "-A")
+        command = ["git", "commit", "-q", "-m", name]
+        done = subprocess.run(command, cwd=sandbox.path, capture_output=True, text=True)
+        return done.returncode, done.stdout + done.stderr
+
+    assert commit("README.md", "Use 12.5 threads.\n")[0] == 0
+    code, out = commit("my report.md", f"Accuracy is 0.93 {tag}.\n")
+    assert code == 1 and "my report.md:1:13  MISMATCH  0.93  run" in out
+    code, out = commit("my report.md", f"Accuracy is 0.81 {tag} on 160 test items.\n")
+    assert code == 1 and "  NO TAG  160  " in out  # as with --strict
+    assert commit("my report.md", f"Accuracy is 0.81 {tag}.\n")[0] == 0
 
 
 def test_a_report_in_another_encoding_with_the_same_digits(sandbox: Sandbox) -> None:
