@@ -200,7 +200,8 @@ and any other skipped file that is gone counts as deleted. The hash leaves out:
 
 - what git ignores, because of a `.gitignore` or of your own settings, unless it tracks
   it;
-- empty folders, pipes and sockets, which git does not store;
+- empty folders, pipes, sockets, and anything in a folder named `.git`, which git does not
+  store;
 - `.proofofrun/` itself;
 - the files declared with `--metrics` and `--output` that the run wrote, and what it wrote
   in a declared directory;
