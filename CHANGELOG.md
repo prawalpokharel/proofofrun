@@ -22,7 +22,7 @@ option for the hook, `--skip-untagged`.
   file, if git refuses its name, as in a folder `git~1`, or if the name has a control
   character. About a folder that git cannot open `run` said nothing.
 - `run` warns about an error that git prints although it goes on, such as that of a clean
-  filter that fails.
+  filter that fails, and about a `.gitignore` that git cannot read.
 - Of an output that the run did not write, `run` says that it counts as code only if the
   code tree has it. 0.1.0 said so of one that git ignores as well, although `check` does
   not see a later change to that one.

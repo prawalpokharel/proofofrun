@@ -60,6 +60,8 @@ _SUBJECT = re.compile(r"open\(\"(.+?)\"\): |[^']*'(.+?)'|(.+?): ", re.DOTALL)
 # How a line about a tracked file in a locked folder ends. It starts with the name as well, and
 # not with a word such as error. A program that git starts can print one like it.
 _NO_ACCESS = tuple(f": {os.strerror(code)}" for code in (errno.EACCES, errno.EPERM, errno.EIO))
+# And one about a file or folder that was gone when git got to it. Nothing is missing then.
+_GONE = f": {os.strerror(errno.ENOENT)}"
 
 # Never source, and written as a side effect of running code.
 JUNK_PATTERNS = ("**/__pycache__/**", "**/*.py[co]", "**/.DS_Store")
@@ -332,26 +334,25 @@ class Errors:
     files: list[str] = field(default_factory=list)  # why, in its own words
     names: list[str] = field(default_factory=list)  # all of them once Scratch.errors() has asked
     other: list[str] = field(default_factory=list)  # such as a filter that failed
+    # It goes on without a .gitignore that it cannot read. The tree has all files then.
+    rules: list[str] = field(default_factory=list)
 
     def __bool__(self) -> bool:
-        return bool(self.files or self.names or self.other)
+        return any(vars(self).values())
 
     def __iadd__(self, more: Errors) -> Errors:
-        self.files += more.files
-        self.names += more.names
-        self.other += more.other
+        for kind, lines in vars(more).items():
+            getattr(self, kind).extend(lines)
         return self
 
     def beyond(self, known: Errors) -> Errors:
         """Those that ``known`` does not have."""
-
-        def new(mine: list[str], theirs: Collection[str]) -> list[str]:
-            return [each for each in mine if each not in theirs]
-
+        there = {kind: set(lines) for kind, lines in vars(known).items()}
         return Errors(
-            new(self.files, set(known.files)),
-            new(self.names, set(known.names)),
-            new(self.other, set(known.other)),
+            *(
+                [line for line in mine if line not in there[kind]]
+                for kind, mine in vars(self).items()
+            )
         )
 
 
@@ -369,10 +370,11 @@ def _read_errors(raw: bytes) -> tuple[Errors, str]:
         known = folder or rules or refused or fault
         line = known.group() if known else text.partition("\n")[0] if kind else ""
         if folder:
-            errors.files.append(line)
-            errors.names.append(folder.group(1))
+            if not line.endswith(_GONE):
+                errors.files.append(line)
+                errors.names.append(folder.group(1))
         elif rules:
-            errors.other.append(line)
+            errors.rules.append(line)
         elif refused:
             reason = waiting.pop() if waiting else ""
             if reason.endswith(": failed to insert into database") and waiting:
@@ -1131,11 +1133,11 @@ class Scratch:
         old = self.find(snapshot.tree, about.values())
         files = [line for line in lines if about[line] in old]
         names.update(about[line] for line in files)
-        other = [line for line in snapshot.errors.other if line not in files]
         return Errors(
             [line for line in snapshot.errors.files + files if matters(line)],
             sorted(name for name in names if not is_ignored(name, ignore)),
-            [line for line in other if not _RULES.match(line) or matters(line)],
+            [line for line in snapshot.errors.other if line not in files],
+            [line for line in snapshot.errors.rules if matters(line)],
         )
 
     def _can_read(self, path: str) -> bool:
@@ -1217,9 +1219,7 @@ class Scratch:
             # The first line often has the cause, and the last one what git could not do.
             detail = lost or "; ".join(dict.fromkeys(lines[:1] + lines[-1:])) or "no message"
             raise GitError(f"git add failed while hashing the working tree: {detail}")
-        # One that was gone each time is not there, so nothing is missing.
-        gone = f": {os.strerror(errno.ENOENT)}"
-        errors.files = [line for line in errors.files if not line.endswith(gone)]
+        errors.files = [line for line in errors.files if not line.endswith(_GONE)]
         return errors
 
     def _add_ignored_submodules(self, index: str) -> None:

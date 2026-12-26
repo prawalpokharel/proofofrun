@@ -220,10 +220,13 @@ refuses, such as `git~1`. The tree has such a file as git saw it last, or does n
 at all, and an edit to it does not change the hash. `run` names these files in a warning,
 or 20 of them, with the reasons that git gives. It also warns about any other error that
 git prints, such as that of a clean filter that fails, because git then takes the file as
-it is on disk, or that of a `.gitignore` that it cannot read. `check` and `verify` print a
-note if git cannot hash a file when they compare, and `check --strict` fails. Let git read
-the file, or put it in `.gitignore` or in `.proofofrun/ignore` if it cannot affect a
-result.
+it is on disk. If git cannot hash a file or prints such an error while `check` or `verify`
+compares the code, they print a note, and `check --strict` fails. Let git read the file,
+or put it in `.gitignore` or in `.proofofrun/ignore` if it cannot affect a result.
+
+If git cannot read a `.gitignore`, for example because it is a symbolic link, it goes on
+without those rules, so the tree has the files that they name. `run` warns about that, and
+`check` and `verify` print a note.
 
 **Code in a declared output directory is still code.** With `--output exp`, or with
 `--output .` inside `exp`, these files in `exp` stay in the tree:

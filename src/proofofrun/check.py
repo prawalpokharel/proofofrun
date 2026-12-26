@@ -23,6 +23,7 @@ from .codestate import BY_ITS_OWN_NAME, about_errors, hidden_edits, outside
 from .gitstate import (
     EMPTY_TREES,
     REF_PREFIX,
+    Errors,
     Excludes,
     GitError,
     Repo,
@@ -703,6 +704,7 @@ class TreeJudge:
         # Once current() was called: what git could not hash, and what to say about it.
         self.left_out: list[str] = []
         self.errors: list[str] = []
+        self.notes: list[str] = []  # what does not keep check from comparing the code
         self._current: str | None = None
         self._failure: GitError | None = None
 
@@ -718,6 +720,8 @@ class TreeJudge:
                     changes = self.repo.changes(excludes)
                     errors = self.scratch.errors(snapshot, changes, self.patterns)
                     self.left_out = errors.names
+                    self.notes = about_errors(Errors(rules=errors.rules), "", "")
+                    errors.rules = []
                     effect = "check does not see an edit to one"
                     self.errors = about_errors(errors, effect, "check can compare it wrongly")
             except GitError as error:
@@ -1489,6 +1493,7 @@ def check_reports(
         result.unchecked.extend(dict.fromkeys(backed))
     if judge is not None:
         (result.unchecked if strict else result.notes).extend(judge.errors)
+        result.notes += judge.notes
         result.notes += _edits_now(judge.repo, patterns, receipts, exempt, judge.left_out)
     used = {finding.receipt for finding in result.findings if finding.receipt}
     backing = [receipt for receipt in receipts if receipt["id"] in used]

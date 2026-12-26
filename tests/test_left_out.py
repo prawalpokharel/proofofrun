@@ -286,7 +286,7 @@ def test_a_file_of_rules_that_git_cannot_read(sandbox: Sandbox) -> None:
     exclude.chmod(0)
     recorded = sandbox.run(*TRAIN_COMMAND)
     exclude.chmod(0o644)
-    start = "git reported errors while it hashed the code, so the tree hash can be wrong: "
+    start = "git hashed the code without some of its rules: "
     says = "unable to access '.git/info/exclude': Permission denied"
     assert recorded.receipt["warnings"] == [start + says]
     assert "note: the stored code snapshot includes 1 untracked file: a.log\n" in recorded.err
@@ -303,7 +303,26 @@ def test_a_file_of_rules_that_git_cannot_read(sandbox: Sandbox) -> None:
         folder.chmod(0o755)
     says = "unable to access 'locked/.gitignore': Permission denied"
     assert receipt["warnings"] == [start + says] and receipt["git"]["left_out"] == []
-    assert code == 0, out
+    assert code == 0 and "some of its rules" not in out, out
+
+
+@pytest.mark.parametrize("name", [".gitignore", ".gitattributes"])
+def test_a_file_of_rules_that_is_a_link(sandbox: Sandbox, name: str) -> None:
+    """git does not follow it, and says so each time. The tree still has every file."""
+    sandbox.write("rules.txt", "*.log\n")
+    (sandbox.path / name).symlink_to("rules.txt")
+    sandbox.write("a.log", "x\n")
+    recorded = sandbox.run(*TRAIN_COMMAND)
+    said = f"git hashed the code without some of its rules: unable to access '{name}': "
+    (warning,) = recorded.receipt["warnings"]
+    assert warning.startswith(said) and recorded.receipt["git"]["left_out"] == []
+    assert "a.log" in names(sandbox, recorded.receipt["git"]["tree"])
+    code, out = sandbox.check(REPORT.format(sandbox.tag(recorded.receipt)), "--strict")
+    assert code == 0 and f"note: {said}" in out, out
+    code, out, _ = sandbox.cli("verify")
+    assert code == 0 and f"  note  {said}" in out, out
+    sandbox.write("a.log", "y\n")
+    assert "  STALE  " in sandbox.cli("check", "--strict", "report.md")[1]
 
 
 @not_root
@@ -554,7 +573,9 @@ DENIED = "Permission denied"
         (f"fatal: cannot exec './f': {DENIED}\nerror: external filter './f' failed\n",
          Errors([], [], [f"cannot exec './f': {DENIED}", "external filter './f' failed"]), ""),
         (f"warning: unable to access '.git/info/exclude': {DENIED}\n",
-         Errors([], [], [f"unable to access '.git/info/exclude': {DENIED}"]), ""),
+         Errors(rules=[f"unable to access '.git/info/exclude': {DENIED}"]), ""),
+        # Another program took these away while git was looking.
+        ("warning: could not open directory 'a/': No such file or directory\n", Errors(), ""),
         # git goes on after these, and none of them is about the code.
         (f"warning: unable to access '/root/.config/git/ignore': {DENIED}\n", Errors(), ""),
         ("warning: adding embedded git repository: x\nhint: You've added another one.\nhint:\n",

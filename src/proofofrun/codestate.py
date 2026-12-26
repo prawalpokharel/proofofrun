@@ -82,15 +82,21 @@ def outside(paths: Iterable[str], places: Iterable[str]) -> list[str]:
 
 def about_errors(errors: Errors, effect: str, doubt: str) -> list[str]:
     """What to say about the files that git could not hash, and about its other errors."""
+
+    def told(lines: list[str]) -> str:
+        return listed(list(dict.fromkeys(lines)), 3, "; ")
+
     said = []
     if errors.names or errors.files:
         text = f"git could not hash some files, so {effect}"
         text += f": {listed(errors.names, MAX_NAMED)}" if errors.names else ""
-        why = listed(list(dict.fromkeys(errors.files)), 3, "; ")
-        said.append(f"{text}. git says: {why}" if why else text)
+        said.append(f"{text}. git says: {told(errors.files)}" if errors.files else text)
     if errors.other:
-        why = listed(list(dict.fromkeys(errors.other)), 3, "; ")
-        said.append(f"git reported errors while it hashed the code, so {doubt}: {why}")
+        said.append(
+            f"git reported errors while it hashed the code, so {doubt}: {told(errors.other)}"
+        )
+    if errors.rules:
+        said.append(f"git hashed the code without some of its rules: {told(errors.rules)}")
     return said
 
 
