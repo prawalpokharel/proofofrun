@@ -1365,16 +1365,6 @@ def test_ignored_and_declared_files_in_a_clone_are_not_named(sandbox: Sandbox) -
     assert recorded.receipt["warnings"] == [] and recorded.receipt["git"]["nested_edits"] == []
 
 
-def test_a_repository_inside_that_has_no_commit(sandbox: Sandbox) -> None:
-    sandbox.write("scratch/a.py", "x = 1\n")
-    sandbox.git("init", "-q", "-b", "main", cwd=sandbox.path / "scratch")
-    recorded = sandbox.run(*TRAIN_COMMAND)
-    assert "does not have a commit checked out" in recorded.err
-    assert "has only the commit of a git repository" not in recorded.err
-    assert recorded.receipt["git"]["nested_edits"] == ["scratch/a.py"]
-    assert names(sandbox, recorded.receipt["git"]["tree"]) == ["emit.py", "train.py"]
-
-
 @pytest.mark.parametrize("kind", ["monitor", "filter", "transport"])
 def test_a_program_that_a_clone_names_in_its_settings_is_not_started(
     sandbox: Sandbox, kind: str

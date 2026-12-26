@@ -1,9 +1,9 @@
 # proofofrun reference
 
-This page covers every command and option of proofofrun, what a receipt contains, and the
-rules `check` uses. The version on PyPI is 0.1.0. What is newer than that is marked. The
-[README](../README.md) is the short introduction. [eval.md](eval.md) says how well the
-number rules read real write-ups.
+This page covers every command and option of proofofrun 0.1.1, what a receipt contains,
+and the rules `check` uses. The [README](../README.md) is the short introduction, the
+[changelog](../CHANGELOG.md) says what is new, and [eval.md](eval.md) how well the number
+rules read real write-ups.
 
 - [Recording a run](#recording-a-run)
 - [Checking a write-up](#checking-a-write-up)
@@ -116,8 +116,9 @@ A receipt is one JSON file under `.proofofrun/receipts/`, named after its id. It
   null if git failed then), whether the tree was dirty, and which paths were changed,
   untracked, or modified during the run. Those lists stop at 50 paths and give a count of
   the rest. The receipt also has the patterns that left files out, up to 50 tracked files
-  that an ignore pattern hid while they differed from the commit, and up to 50 files with
-  uncommitted changes in git repositories inside this one. It names the files that stay
+  that an ignore pattern hid while they differed from the commit, up to 50 files with
+  uncommitted changes in git repositories inside this one, and, under `left_out`, up to
+  1,000 files that git could not hash before the command. It names the files that stay
   code in a declared output directory. For each source file that the run wrote as output
   it gives the git hash of the file after the run, and of the one that was there before.
   It does the same for a file that git tracks in a declared directory, if it is no larger
@@ -195,19 +196,34 @@ starts a `reference-transaction` hook if you have one. The hash covers tracked f
 they are on disk and untracked files. That includes files that git is told to skip with
 `--skip-worktree` or `--assume-unchanged`. `run` warns when such a file differs from the
 commit. A file that a sparse checkout keeps off the disk counts as it is in the commit,
-and any other skipped file that is gone counts as deleted. If git cannot read a file, an
-edit to it does not change the hash. `run` then warns, and `check` and `verify` print a
-note. The hash leaves out:
+and any other skipped file that is gone counts as deleted. The hash leaves out:
 
-- what `.gitignore` ignores, unless git tracks it;
+- what git ignores, because of a `.gitignore` or of your own settings, unless it tracks
+  it;
+- empty folders, pipes and sockets, which git does not store;
 - `.proofofrun/` itself;
 - the files declared with `--metrics` and `--output` that the run wrote, and what it wrote
   in a declared directory;
 - `__pycache__` directories, `*.pyc`, `*.pyo` and `.DS_Store`;
 - paths matched by `.proofofrun/ignore`, described below.
 
-A declared path that the run did not write stays in the tree, and `run` warns about it,
-because a later change to that file would otherwise go unnoticed.
+A declared path that the run did not write counts like any other file of the project,
+because a later change to it would otherwise go unnoticed. `run` warns about it, and says
+whether the tree has it. The tree does not if git or `.proofofrun/ignore` ignores it.
+
+If nothing is left, because every file is ignored or declared as output, the tree is
+empty. `run` warns then, because its receipt does not show what code ran.
+
+**A file that git cannot hash is not covered.** git goes on after a file that it cannot
+read, a folder that it cannot open, a git repository without a commit, and a name that it
+refuses, such as `git~1`. The tree has such a file as git saw it last, or does not have it
+at all, and an edit to it does not change the hash. `run` names these files in a warning,
+or 20 of them, with the reasons that git gives. It also warns about any other error that
+git prints, such as that of a clean filter that fails, because git then takes the file as
+it is on disk, or that of a `.gitignore` that it cannot read. `check` and `verify` print a
+note if git cannot hash a file when they compare, and `check --strict` fails. Let git read
+the file, or put it in `.gitignore` or in `.proofofrun/ignore` if it cannot affect a
+result.
 
 **Code in a declared output directory is still code.** With `--output exp`, or with
 `--output .` inside `exp`, these files in `exp` stay in the tree:
@@ -407,9 +423,9 @@ that id:
 git refuses to read a repository that belongs to another user. One way to get there is a
 container that runs as root on a checkout owned by an ordinary user. `run` then still
 writes a receipt, but without the code state, and it passes git's remedy along. Until the
-remedy is applied, `check` passes numbers with a note that code changes are unchecked, and
-`verify` fails for receipts that have a code tree. This is from a container running as
-root, in a repository that another user owns:
+remedy is applied, `check` passes numbers with a note that code changes are unchecked,
+`check --strict` fails, and `verify` fails for receipts that have a code tree. This is
+from a container running as root, in a repository that another user owns:
 
 ```text
 $ proofofrun run -- python a.py
@@ -737,8 +753,7 @@ invocation only.
 a `run=<id>`, and prints a note with their names. It is meant for a hook that gets every
 Markdown file of a commit. A tag in code is an example and does not count. One that is cut
 off does. A report that is left out is treated as if it was not named, so a change to it
-counts as a change of the code unless `.proofofrun/ignore` has it. This option is newer
-than 0.1.0.
+counts as a change of the code unless `.proofofrun/ignore` has it.
 
 `--json` prints one JSON object. `ok` says whether `check` passes, and `receipts` how many
 receipts it has read. `findings` has an entry for each number, with its place, its text
@@ -752,52 +767,63 @@ that the terminal's encoding does not have is printed as an escape too.
 
 ### When the code cannot be compared
 
-`STALE` and `WRONG CODE` come from comparing two code trees. In five cases there is
-nothing to compare. `check` then prints a note and passes the number on its value alone,
-with `--strict` as well:
+`STALE` and `WRONG CODE` come from comparing two code trees. In these cases that is not
+possible:
 
 - the project is not a git repository;
 - git refuses to read the repository, as under [In a container](#in-a-container);
 - the receipt has no code tree, because the run was recorded in one of those two states or
   git failed while the tree was being hashed;
+- the code tree is empty, because every file was ignored or declared as output;
 - the run was made on uncommitted code and its snapshot is not in this repository. It was
   recorded with `--no-snapshot`, it was over the snapshot limit, or this is a clone that
   has not fetched it;
-- the run was made on a commit that is not in this repository. That happens after a squash
-  merge, which leaves the commits of a pull request on no branch, so that a new clone does
-  not get them.
+- the run was made on a commit that is not in this repository. That happens in a shallow
+  clone, as CI services make it. It also happens after a squash merge, which leaves the
+  commits of a pull request on no branch, so that a new clone does not get them;
+- git fails while `check` compares, for example because the disk is full or because a part
+  of a stored tree is gone.
 
-A number whose tag or comment names a commit is treated more strictly. In the first three
-cases it is flagged as `WRONG CODE`, because the run cannot be tied to that commit. In the
-other two it is flagged unless the receipt's tree is the tree of that commit. Read the
+`check` then prints a note and passes the number on its value alone. **With `--strict` it
+prints `NOT CHECKED` and fails**, because the code can have changed since the run without
+anybody noticing. So leave out `--strict` where there is no git repository, and read the
 notes before trusting an `OK`.
 
-In the last case, `git fetch origin <commit>` gets the commit if the remote still has it.
-It wants the whole hash, which `proofofrun show --json <id>` prints under `git`. In this
-new clone, `train.py` was changed after a squash merge:
+A number whose tag or comment names a commit is treated more strictly. In the first three
+cases, and if git fails, it is flagged as `WRONG CODE`, because the run cannot be tied to
+that commit. In the others it is flagged unless the receipt's tree is the tree of that
+commit.
+
+If a `git fetch` may get what is missing, `check` prints the command. In this new clone,
+`train.py` was changed after a squash merge:
 
 ```text
 $ proofofrun check --strict better.md
-note: run aa591f9177c6 was made from tree b0b548e777, which is not stored in this repository, so code changes since the run are unchecked
-1 number checked against 2 receipts: 1 traced, 0 with a problem.
-OK
-$ git fetch -q origin fcd723626d9a161b43e2a4dfb43bd345ec3170f6
+NOT CHECKED  run df324111c4ac was made from tree c5b04e69fb, which is not stored in this repository, so code changes since the run are unchecked; git fetch origin 57cb7a03881d75668d6eee6212ebebedad104057 gets it if the remote has that commit
+1 number checked against 1 receipt: 1 traced, 0 with a problem.
+FAILED
+$ git fetch -q origin 57cb7a03881d75668d6eee6212ebebedad104057
 $ proofofrun check --strict better.md
-better.md:1:13  STALE  0.875  the code changed after run aa591f9177c6: train.py
+better.md:1:13  STALE  0.875  the code changed after run df324111c4ac: train.py
 note: a STALE number was measured on code that has changed since. Run it again, or say which version it is about with [run:<id>@<commit>]. List a file in .proofofrun/ignore only if it cannot affect a result: a pattern there hides real code changes as well
-1 number checked against 2 receipts: 0 traced, 1 with a problem.
+1 number checked against 1 receipt: 0 traced, 1 with a problem.
 FAILED
 ```
 
-If git fails while `check` compares, for example because the disk is full or because a
-part of a stored tree is gone, that is a note as well, but `--strict` prints it as
-`NOT CHECKED` and fails. The same goes for a run on a commit that a shallow clone does not
-have. CI services make such clones. On GitHub, use [the action](#the-github-action), or
-give `actions/checkout` the setting `fetch-depth: 0`. In a clone that is there already,
-`git fetch --unshallow` gets the older commits. `check` and `verify` hash the working tree
-in the temporary folder. That takes as much space as the files in it that git does not
-have, so put large data in `.gitignore`. If the temporary folder is inside the project,
-they use a folder in `.git`.
+On GitHub, [the action](#the-github-action) gets what a shallow clone does not have. Other
+workflows can give `actions/checkout` the setting `fetch-depth: 0`. In a clone that is
+there already, `git fetch --unshallow` gets the older commits.
+
+**What a run could not record is a note, also with `--strict`.** `check` has compared the
+code then, and the note says what the comparison does not cover: a file that git could not
+hash before the run, an edit that a pattern in `.proofofrun/ignore` hid, uncommitted
+changes in a git repository inside this one, or what happened during a run after which git
+failed to hash the tree. Nothing but another run could close such a gap, and in some
+projects every run has one.
+
+`check` and `verify` hash the working tree in the temporary folder. That takes as much
+space as the files in it that git does not have, so put large data in `.gitignore`. If the
+temporary folder is inside the project, they use a folder in `.git`.
 
 `run` keeps a few files in the temporary folder while the command runs, and some systems
 delete old files there. `run` makes them again. With `--no-snapshot` it then cannot
@@ -946,8 +972,8 @@ git push origin 'refs/proofofrun/*:refs/proofofrun/*'
 git fetch origin 'refs/proofofrun/*:refs/proofofrun/*'
 ```
 
-Without the snapshot, `verify` fails for that receipt and says so, and `check` passes the
-number with a note that code changes since the run could not be checked. If more than
+Without the snapshot, `verify` and `check --strict` fail and say so, and `check` alone
+passes the number with a note that code changes since the run are unchecked. If more than
 1,000 files changed during a run, `check` needs its snapshot too. Without it the number is
 `CHANGED DURING RUN`, even if other recorded runs wrote all of those files. A file named
 like a secret that git does not track, such as `.env`, is missing from every clone.
@@ -1026,14 +1052,15 @@ jobs:
             results/**/*.md
 ```
 
-The action installs proofofrun and runs `check --strict` on the write-ups. The step fails
-if `check` does, and what `check` prints is at the end of its log.
+The action runs `check --strict` on the write-ups. The step fails if `check` does, and
+what `check` prints is at the end of its log. It installs nothing, because it uses the
+proofofrun that is in the same commit as the action.
 
 | Input | Default | Meaning |
 | --- | --- | --- |
 | `reports` | none, it is required | The write-ups, one path or pattern per line. In a pattern, `*` stops at a slash and `**` does not. |
 | `options` | none | More options for `check`, for example `--ignore docs`. |
-| `version` | `0.1.0` | The version of proofofrun to install from PyPI. |
+| `version` | none | A version of proofofrun to install from PyPI and to use in place of that one, for example `0.1.0`. |
 | `working-directory` | `.` | The folder that the paths start from, if it is not the workspace. |
 
 It looks for write-ups among the files that git tracks. A line that matches none of them
@@ -1046,10 +1073,11 @@ no run.
 
 - the history and the tags, if the clone is shallow;
 - the snapshots of the runs that the write-ups cite. You have to push them, as [Sharing
-  receipts](#sharing-receipts) shows. A number from uncommitted code passes with a note if
-  the snapshot is not there;
-- the commits of those runs that are on no branch, as after a squash merge. A commit that
-  the remote does not have is left out, and `check` prints a note about it.
+  receipts](#sharing-receipts) shows;
+- the commits of those runs that are on no branch, as after a squash merge.
+
+If `origin` does not have the snapshot of a run on uncommitted code, or the commit of
+another run, the step fails, because `check` cannot compare the code.
 
 Here somebody changed `train.py` after the run and pushed that, and nothing else. In a
 clone made with the git commands of `actions/checkout`, the action ended with:
@@ -1072,13 +1100,14 @@ What to know before you use it:
   leave them out, as it does by default. A submodule or an LFS file that has changed since
   the run makes the number stale all the same.
 - If you give `actions/checkout` the setting `sparse-checkout`, name `.proofofrun` there.
-- It does not look for snapshots in a fork.
+- It does not look for snapshots in a fork. In a pull request from one, only the numbers
+  of runs on committed code can pass.
 - In a private repository, `actions/checkout` has to leave its credentials in place. It
   does, unless `persist-credentials` is `false`.
 - It needs Python 3.10 or newer as `python3`, and in a container git 2.38 or newer. It
   stops on Windows, where proofofrun was never tried.
-- `main` is the newest version of the action. To stay with one version, put the hash of a
-  commit in its place.
+- `main` is the newest version of the action and of proofofrun. To stay with one version
+  of both, put the hash of a commit in its place.
 
 [What was tested](../README.md#what-was-tested-and-what-was-not) says how the action was
 tried so far.
@@ -1094,11 +1123,11 @@ repos:
       - id: proofofrun-check
 ```
 
-`pre-commit autoupdate` replaces `main` with the hash of the newest commit, because
-[pre-commit](https://pre-commit.com) does not follow a branch. `pre-commit install` then
-sets the hook up. It runs `check --strict --skip-untagged` on the Markdown files of each
-commit. pre-commit installs proofofrun from this repository, at the commit that `rev`
-names, and not from PyPI.
+`pre-commit autoupdate` replaces `main` with the newest tag, or with the hash of the
+newest commit if there is no tag, because [pre-commit](https://pre-commit.com) does not
+follow a branch. `pre-commit install` then sets the hook up. It runs
+`check --strict --skip-untagged` on the Markdown files of each commit. pre-commit installs
+proofofrun from this repository, at the commit that `rev` names, and not from PyPI.
 
 - A commit that changes only the code has no write-up to check. The action finds the
   numbers that it makes stale.

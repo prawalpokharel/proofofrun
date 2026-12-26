@@ -19,10 +19,12 @@ from pathlib import Path
 from typing import Any
 
 from .gitstate import (
+    EMPTY_TREES,
     JUNK_PATTERNS,
     REF_PREFIX,
     SECRET_PATTERNS,
     Change,
+    Errors,
     Excludes,
     GitError,
     Repo,
@@ -41,7 +43,8 @@ MAX_LISTED = 50
 # Of how many files that changed during a run the receipt has both versions. A clone does not
 # have the trees of the run, and check needs to know there who changed them.
 MAX_VERSIONS = 1000
-# How many of the untracked files in a stored snapshot run names.
+# How many of the untracked files in a stored snapshot run names, and how many of those that
+# git could not hash.
 MAX_NAMED = 20
 # A changed file this large in a stored snapshot gets a warning: .git keeps a
 # copy of every version a run sees.
@@ -71,8 +74,30 @@ def hidden_edits(hidden: list[Change], patterns: list[str]) -> str:
     return _listed([f"{item.path} (pattern {ignored_by(item.path, patterns)})" for item in hidden])
 
 
+def outside(paths: Iterable[str], places: Iterable[str]) -> list[str]:
+    """Those of ``paths`` that are not in one of these files, folders and repositories."""
+    names = {place.rstrip("/") for place in places}
+    return [path for path in paths if not covered(path, names)]
+
+
+def about_errors(errors: Errors, effect: str, doubt: str) -> list[str]:
+    """What to say about the files that git could not hash, and about its other errors."""
+    said = []
+    if errors.names or errors.files:
+        text = f"git could not hash some files, so {effect}"
+        text += f": {listed(errors.names, MAX_NAMED)}" if errors.names else ""
+        why = listed(list(dict.fromkeys(errors.files)), 3, "; ")
+        said.append(f"{text}. git says: {why}" if why else text)
+    if errors.other:
+        why = listed(list(dict.fromkeys(errors.other)), 3, "; ")
+        said.append(f"git reported errors while it hashed the code, so {doubt}: {why}")
+    return said
+
+
 def _megabytes(count: int) -> str:
-    return f"{count / (1024 * 1024):.0f} MB"
+    """Rounded up to one decimal, so that a size over the limit never looks like the limit."""
+    tenths = -(-count * 10 // (1024 * 1024))
+    return f"{tenths / 10:.1f}".removesuffix(".0") + " MB"
 
 
 def _new_bytes(root: Path, changes: list[Change], excludes: Excludes) -> int:
@@ -211,7 +236,7 @@ class CodeState:
         self._late: list[Change] = []  # and in the second
         self._stored: set[str] = set()  # files that the trees may have stored
         self._after_stored = False
-        self._unreadable: list[str] = []
+        self._errors = Errors()  # about the files that git could not hash, for example
 
     @cached_property
     def _earlier(self) -> Outputs:
@@ -263,9 +288,22 @@ class CodeState:
         if head != self._head and not (failed and head is None):
             old_head, new_head = (short(commit) or "no commit" for commit in (self._head, head))
             self._warnings.append(f"HEAD moved during the run, from {old_head} to {new_head}")
+        if info["tree"] in EMPTY_TREES and not self._errors.names:
+            self._warnings.append(
+                "the code tree is empty, because there are no files here but ignored ones "
+                "(.gitignore, .proofofrun/ignore) and declared outputs. So the receipt does not "
+                "show what code ran"
+            )
         if info["tree_stored"]:
             self._keep_trees(info)
         return self._warnings
+
+    def holds(self, paths: Iterable[str]) -> set[str] | None:
+        """Those of these files that the code tree has. None if nobody can tell."""
+        if self.info is not None:
+            with contextlib.suppress(GitError):
+                return self._reader.find(self.info["tree"], paths)
+        return None
 
     def _is_code(self, path: str) -> bool:
         """Is this file in a declared place code by its name, or by how it was declared?"""
@@ -333,7 +371,11 @@ class CodeState:
         pending = _new_bytes(repo.root, changes, excludes)
         keep = limit is not None and pending <= limit
         hasher = self.stack.enter_context(repo.scratch(store=keep))
-        self.scratch, (tree, self._unreadable, hashed) = self._snapshot(hasher, excludes)
+        self.scratch, snapshot = self._snapshot(hasher, excludes)
+        self._reader = self.scratch  # it can find the code tree of the receipt
+        tree = snapshot.tree
+        self._errors = self.scratch.errors(snapshot, changes, excludes.ignore)
+        left_out = self._errors.names
         if limit is not None and not keep:
             self._warnings.append(
                 f"{_megabytes(pending)} of uncommitted files is over the snapshot limit "
@@ -341,24 +383,24 @@ class CodeState:
                 f"but its content is not stored. To get under it, {LARGE_FILE_ADVICE}"
             )
         # The commit has the content of the others.
-        edited = {item.path for item in changes}
+        edited = {item.path for item in changes}.difference(left_out)
         self._stored = set(edited)
-        secret = [path for path in hashed if path in edited]
-        if secret:
+        secret = [path for path in snapshot.hashed if path in edited]
+        if secret and self.scratch.store:
             self._warnings.append(
                 "the code snapshot does not store files whose names look like secrets. "
                 f"It has only a hash of each: {_listed(secret)}"
             )
         skipped = set(repo.skipped())
-        flagged = [item.path for item in changes if item.path in skipped]
+        flagged = sorted(skipped & edited)
         if flagged:
             self._warnings.append(
                 "git is set to skip these files (skip-worktree or assume-unchanged), "
                 "but they differ from HEAD. The tree hash has them as they are on "
                 f"disk: {_listed(flagged)}"
             )
-        self._tell_unreadable(self._unreadable)
-        nested = repo.nested_edits(changes, excludes)
+        self._tell_errors(self._errors, "the tree hash")
+        nested = outside(repo.nested_edits(changes, excludes), left_out)
         if nested:
             self._warnings.append(
                 "a git repository inside this one is recorded by its commit only, so the "
@@ -379,18 +421,16 @@ class CodeState:
             "ignored": list(excludes.ignore),
             "ignored_edits": sorted(item.path for item in hidden)[:MAX_LISTED],
             "nested_edits": nested[:MAX_LISTED],
+            "left_out": left_out[:MAX_VERSIONS],
             "tree_after": tree,
             "changed_during_run": [],
             "changed_during_run_omitted": 0,
             "changed_during_run_versions": [],
         }
 
-    def _tell_unreadable(self, paths: list[str]) -> None:
-        if paths:
-            self._warnings.append(
-                "git could not read some files, so the tree hash does not cover "
-                f"them: {_listed(paths, 3)}"
-            )
+    def _tell_errors(self, errors: Errors, what: str) -> None:
+        effect, doubt = f"{what} does not cover them", f"{what} can be wrong"
+        self._warnings += about_errors(errors, effect, doubt)
 
     def _compare(
         self,
@@ -444,11 +484,13 @@ class CodeState:
                     "after the run is recorded by its hash only. To get under it, "
                     f"{LARGE_FILE_ADVICE}"
                 )
-        hasher, (tree_after, unreadable, _) = self._snapshot(hasher, final)
+        hasher, snapshot = self._snapshot(hasher, final)
+        tree_after = snapshot.tree
         self._after_stored = hasher.store
-        new_ones = [path for path in unreadable if path not in self._unreadable]
-        self._tell_unreadable(new_ones)
-        self._unreadable += new_ones
+        # What was so before the run is not told once more.
+        errors = hasher.errors(snapshot, self._late, final.ignore).beyond(self._errors)
+        self._tell_errors(errors, "the tree hash after the run")
+        self._errors += errors
         # Somebody can have edited one of these since the command ended. It is not put back
         # then, and shows as a change during the run.
         once_more = sign([*untouched, *(touched if same else ())])
@@ -535,6 +577,7 @@ class CodeState:
                 ),
             }
         )
+        self._reader = hasher
         if hasher is not self.scratch and grafted:
             # It has entries from the tree after the run, whose content is not stored, so it
             # cannot be stored either.
@@ -553,7 +596,7 @@ class CodeState:
             if wrote_to(path) and before.get(path) == after.get(path)
         }
         stay = repo.on_disk(path for path in final.kept - set(changed) if wrote_to(path))
-        self._explain(stay - touched, data, loose, sorted(again))
+        self._explain(stay - touched - set(self._errors.names), data, loose, sorted(again))
 
     def _made_by_runs(self, path: str, version: str) -> bool:
         """Is this version of the code one that runs made from nothing, and nobody edited?"""
@@ -624,37 +667,37 @@ class CodeState:
         refs = [info["tree"]]
         if self._after_stored and info["tree_after"] not in (None, info["tree"]):
             refs.append(info["tree_after"])
-        safe = True
-        for ref in refs:
-            safe = self.repo.keep(ref) and safe
-        if not safe:
+        kept = [ref for ref in refs if self.repo.keep(ref)]
+        if len(kept) < len(refs):
             self._warnings.append("git refused to keep a ref to the code tree; it may be pruned")
-        info["tree_stored"] = safe
+        info["tree_stored"] = len(kept) == len(refs)
+
+        def stored(paths: set[str]) -> set[str]:
+            """git status and _stored can name a file that git could not store."""
+            with contextlib.suppress(GitError):
+                return {path for ref in kept for path in self.scratch.find(ref, paths)}
+            return set()
+
         # What the run wrote is stored too, when the tree after it is.
-        in_snapshot = self._changes + (self._late if self._after_stored else [])
-        untracked = {
-            item.path
-            for item in in_snapshot
-            if item.untracked and not self.excludes.hashes_only(item.path)
-        }
-        files = sorted(
-            path for path in untracked.difference(self._unreadable) if not path.endswith("/")
+        untracked = stored(
+            {
+                item.path
+                for item in self._changes + (self._late if self._after_stored else [])
+                if item.untracked and not self.excludes.hashes_only(item.path)
+            }
         )
+        files = sorted(path for path in untracked if not path.endswith("/"))
         if files:
-            self.notes.append(_stored_note(files, self._head, refs[-1]))
-        # git says in its own words when it could not add a repository at all.
-        clones = [
-            path.rstrip("/")
-            for path in sorted(untracked)
-            if path.endswith("/") and not any(path in line for line in self._unreadable)
-        ]
+            self.notes.append(_stored_note(files, self._head, kept[-1]))
+        clones = sorted(path.rstrip("/") for path in untracked if path.endswith("/"))
         if clones:
             self.notes.append(
                 "the snapshot has only the commit of a git repository inside this one, "
                 f"and none of its files: {_listed(clones)}"
             )
         self._stored.update(item.path for item in self._changes)
-        large = _large(self.repo.root, self._stored, self.excludes)
+        self._stored.difference_update(self._errors.names)
+        large = _large(self.repo.root, stored(self._stored), self.excludes)
         if large:
             self._warnings.append(
                 "the stored code snapshot includes large files that git does not have "

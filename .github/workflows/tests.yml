@@ -92,40 +92,31 @@ jobs:
         with:
           reports: LICENSE
       - run: test "$(git rev-parse --is-shallow-repository)" = false
-      - name: Make the example, and a wheel of this commit
-        id: example
+      - name: Make the example
         run: |
           python3 -m venv "$RUNNER_TEMP/tools"
           PATH="$RUNNER_TEMP/tools/bin:$PATH"
           python -m pip install --quiet . pre-commit
-          python -m pip wheel --quiet --no-deps --wheel-dir "$RUNNER_TEMP/wheels" .
           sh tests/action/example.sh "$RUNNER_TEMP/example"
-          proofofrun --version | sed 's/.* /version=/' >> "$GITHUB_OUTPUT"
-      # The version on PyPI, which the action installs unless it is told another one.
       - uses: ./
         with:
           reports: report.md
-          working-directory: ${{ runner.temp }}/example/clone
-      # The version of this commit.
-      - run: |
-          echo "PIP_NO_INDEX=1" >> "$GITHUB_ENV"
-          echo "PIP_FIND_LINKS=$RUNNER_TEMP/wheels" >> "$GITHUB_ENV"
-      - uses: ./
-        with:
-          reports: report.md
-          version: ${{ steps.example.outputs.version }}
           working-directory: ${{ runner.temp }}/example/clone
       - uses: ./
         id: dropped
         continue-on-error: true
         with:
           reports: "*.md"
-          version: ${{ steps.example.outputs.version }}
           working-directory: ${{ runner.temp }}/example/clone
       - run: test "${{ steps.dropped.outcome }}" = failure
+      # With a version from PyPI in place of the one in this commit.
+      - uses: ./
+        with:
+          reports: report.md
+          version: 0.1.0
+          working-directory: ${{ runner.temp }}/example/clone
       - name: The hook, as pre-commit runs it
         run: |
-          unset PIP_NO_INDEX PIP_FIND_LINKS
           PATH="$RUNNER_TEMP/tools/bin:$PATH"
           cd "$RUNNER_TEMP/example/clone"
           pre-commit try-repo "$GITHUB_WORKSPACE" proofofrun-check --files report.md

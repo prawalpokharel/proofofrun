@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from proofofrun import __version__
 from proofofrun.cli import PROBLEM_LABELS
 from proofofrun.numbers import LABEL_WORDS
 from proofofrun.snippet import AGENT_SNIPPET
@@ -65,12 +66,21 @@ def test_the_readme_links_work_on_pypi_too() -> None:
     assert [link for link in others if not link.startswith("https://")] == []
 
 
-@pytest.mark.parametrize("name", ["reference.md", "eval.md"])
+@pytest.mark.parametrize("name", ["docs/reference.md", "docs/eval.md", "CHANGELOG.md"])
 def test_the_links_between_the_docs_work(name: str) -> None:
-    page = ROOT / "docs" / name
+    page = ROOT / name
     found = [link for link in links(page) if not link.startswith("https://")]
-    assert len(found) >= 5
+    assert found
     assert lost(page, found) == []
+
+
+def test_the_version_that_the_docs_are_about() -> None:
+    changes = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+    assert re.findall(r"(?m)^## (.+)$", changes)[0] == f"Changes in {__version__}"
+    page = " ".join((ROOT / "docs" / "reference.md").read_text(encoding="utf-8").split())
+    assert f"This page covers every command and option of proofofrun {__version__}, " in page
+    package = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    assert f'\nversion = "{__version__}"\n' in package
 
 
 def test_every_named_link_of_the_readme_has_a_target() -> None:

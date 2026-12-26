@@ -312,10 +312,11 @@ def test_a_tree_that_cannot_be_hashed_after_the_run(
     assert receipt["git"]["tree_after"] is None and receipt["git"]["tree_stored"] is True
     assert receipt["git"]["changed_during_run"] == []
     assert receipt["git"]["kept"] == ["exp/data.csv", "exp/train.py"]
-    assert (
-        f"note: the working tree could not be hashed after run {receipt['id'][:12]}, so an edit "
-        "made while it was in progress would not show\n"
-    ) in traced(experiment, receipt)
+    note = (
+        "the working tree could not be hashed after the run, so an edit made while it was in "
+        "progress would not show\n"
+    )
+    assert f"note: run {receipt['id'][:12]}: {note}" in traced(experiment, receipt)
     assert experiment.cli("verify")[0] == 0
     edit(experiment, "exp/train.py")
     assert stale(experiment, receipt) == "exp/train.py"
@@ -323,12 +324,9 @@ def test_a_tree_that_cannot_be_hashed_after_the_run(
     calls.clear()
     last = 2  # nothing is stored, so git is asked once
     receipt = experiment.run("--no-snapshot", *WRITES_EXP, "exp/table.csv=2").receipt
-    run = receipt["id"][:12]
-    assert (
-        "which is not stored in this repository, so code changes since the run are unchecked. And "
-        f"the working tree could not be hashed after run {run}, so an edit made while it was in "
-        "progress would not show\n"
-    ) in traced(experiment, receipt)
+    code, out = experiment.check(f"Accuracy 0.5 {experiment.tag(receipt)}.\n")
+    assert code == 0 and f"note: run {receipt['id'][:12]}: {note}" in out, out
+    assert "which is not stored in this repository, so code changes since the run are unch" in out
 
 
 @pytest.mark.parametrize("snapshot", [True, False])
@@ -362,7 +360,7 @@ def test_temporary_files_that_are_deleted_during_the_run(
     # The objects of the tree before the run are gone, so the two cannot be compared.
     assert "warning: the working tree could not be hashed after the run: git " in recorded.err
     assert git["tree_after"] is None
-    traced(experiment, recorded.receipt)
+    assert experiment.check(f"Accuracy 0.5 {experiment.tag(recorded.receipt)}.\n")[0] == 0
 
 
 @pytest.mark.parametrize("letter", ["e", "e\N{COMBINING ACUTE ACCENT}"], ids=["e", "accent"])
@@ -456,9 +454,9 @@ def test_a_file_that_is_gone_again_is_not_unreadable(
         ),
         (
             "error: cannot add a submodule of a different hash algorithm\n",
-            "'scratch/': cannot add a submodule of a different hash algorithm",
+            "scratch/: cannot add a submodule of a different hash algorithm",
         ),
-        ("warning: something else\n", "'scratch/': git does not add it"),
+        ("warning: something else\n", "unable to index file 'scratch/'"),
     ],
 )
 def test_a_repository_that_git_refuses_in_the_words_of_version_2_53(
@@ -479,8 +477,8 @@ def test_a_repository_that_git_refuses_in_the_words_of_version_2_53(
     receipt = sandbox.train()
     assert receipt["git"] is not None, receipt["warnings"]
     assert names(sandbox, receipt["git"]["tree"]) == ["emit.py", "train.py"]
-    assert receipt["warnings"][0].endswith(f"does not cover them: {told}"), receipt["warnings"]
-    assert receipt["git"]["nested_edits"] == ["scratch/a.py"]
+    (warning,) = receipt["warnings"]
+    assert warning.endswith(f"does not cover them: scratch/. git says: {told}"), warning
 
 
 def test_a_tracked_folder_that_is_a_link_now(experiment: Sandbox) -> None:
@@ -543,7 +541,7 @@ def test_large_files_that_git_lfs_manages(sandbox: Sandbox, tmp_path: Path) -> N
     sandbox.write("new.bin", "more weights\n")
     receipt = sandbox.run("--no-snapshot", *TRAIN_COMMAND).receipt
     assert sandbox.cli("verify")[0] == 0
-    assert sandbox.check(f"Accuracy 0.8125 {sandbox.tag(receipt)}.\n", "--strict")[0] == 0
+    assert sandbox.check(f"Accuracy 0.8125 {sandbox.tag(receipt)}.\n")[0] == 0
     assert len(list(copies.iterdir())) == 1
     # A snapshot has the pointers, so git needs the content that they point to.
     (sandbox.path / "report.md").unlink()
@@ -763,7 +761,7 @@ def test_a_repository_that_git_cannot_write_to(experiment: Sandbox) -> None:
     set_mode(objects, 0o555)
     try:
         receipt = experiment.run(*WRITES_MODEL).receipt
-        traced(experiment, receipt)
+        assert experiment.check(f"0.5 {experiment.tag(receipt)}")[0] == 0
         code, out = experiment.check(f"0.5 {experiment.tag(receipt, f'@{commit}')}")
     finally:
         set_mode(objects, 0o755)
@@ -915,6 +913,13 @@ def test_the_project_itself_as_an_input(experiment: Sandbox) -> None:
     assert experiment.cli("verify")[0] == 0
 
 
+def test_an_input_that_the_code_tree_does_not_have(experiment: Sandbox, plain: Sandbox) -> None:
+    """run said that the code tree has the project, although there was no code tree."""
+    said = "is left out of the inputs. Declare the files that another run wrote\n"
+    assert said in plain.run("--input", ".", *TRAIN_COMMAND).err
+    assert said in experiment.run("--input", ".proofofrun", *WRITES_MODEL).err
+
+
 @pytest.mark.parametrize(
     ("folder", "named"), [(".", "the project root"), (".proofofrun", "the folder .proofofrun")]
 )
@@ -991,15 +996,16 @@ def test_a_file_that_cannot_be_read_later(experiment: Sandbox) -> None:
     receipt = experiment.run(*WRITES_MODEL).receipt
     edit(experiment, "train.py")
     (experiment.path / "train.py").chmod(0)
+    report = f"Accuracy 0.5 {experiment.tag(receipt)}.\n"
     try:
-        out = traced(experiment, receipt)
+        checked = [experiment.check(report, *options) for options in ((), ("--strict",))]
         verified = experiment.cli("verify")[1]
     finally:
         (experiment.path / "train.py").chmod(0o644)
-    assert (
-        "note: git cannot read these files, so check does not see an edit to one: train.py" in out
-    )
-    assert "git cannot read these files, so an edit to one does not show: train.py" in verified
+    said = "git could not hash some files, so check does not see an edit to one: train.py. git says"
+    for (code, out), expected in zip(checked, ("note: ", "NOT CHECKED  "), strict=True):
+        assert code == (expected != "note: ") and expected + said in out, out
+    assert "git could not hash some files, so an edit to one does not show: train.py." in verified
 
 
 def test_a_repository_with_sha256_object_names(plain: Sandbox) -> None:

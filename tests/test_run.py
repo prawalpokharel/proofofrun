@@ -774,7 +774,7 @@ def test_a_secret_file_that_git_cannot_read_is_named(sandbox: Sandbox) -> None:
     path.chmod(0)
     recorded = sandbox.run(*TRAIN_COMMAND)
     path.chmod(0o600)
-    message = "git could not read some files, so the tree hash does not cover them: .env"
+    message = "git could not hash some files, so the tree hash does not cover them: .env. git says"
     assert message in recorded.err
 
 
@@ -1661,7 +1661,8 @@ def test_a_file_git_cannot_read_is_left_out_with_a_warning(sandbox: Sandbox) -> 
     finally:
         locked.chmod(0o644)
     assert recorded.receipt["warnings"] == [
-        "git could not read some files, so the tree hash does not cover them: locked.txt"
+        "git could not hash some files, so the tree hash does not cover them: locked.txt. git "
+        'says: open("locked.txt"): Permission denied'
     ]
     assert "snapshot includes 1 untracked file: new.py\n" in recorded.err
     tree = recorded.receipt["git"]["tree"]
@@ -1821,7 +1822,8 @@ def test_a_translated_git_and_a_file_it_cannot_read(sandbox: Sandbox, german: No
     finally:
         locked.chmod(0o644)
     assert recorded.receipt["warnings"] == [
-        "git could not read some files, so the tree hash does not cover them: locked.txt"
+        "git could not hash some files, so the tree hash does not cover them: locked.txt. git "
+        'says: open("locked.txt"): Permission denied'
     ]
     assert recorded.receipt["git"]["tree"]
 

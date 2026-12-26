@@ -2,7 +2,8 @@
 
 actions/checkout gets the newest commit alone. check compares it with the code of each run,
 so this gets the rest first: the history, the snapshots of uncommitted code, and the commits
-that are on no branch any more. It needs git and Python 3.10 or newer, and no packages.
+that are on no branch any more. It needs git and Python 3.10 or newer, and no packages. It
+runs the proofofrun next to it, unless the workflow asks for a version from PyPI.
 """
 
 from __future__ import annotations
@@ -125,11 +126,16 @@ def fetch_code(reports: Iterable[str], top: Path) -> None:
         wanted = [commit for commit in wanted if commit not in refused]
 
 
-def install(version: str) -> Path:
-    """Install proofofrun outside the checkout. Returns the Python that has it.
+def its_own() -> list[str | Path]:
+    """The start of a command for the proofofrun that is next to this file."""
+    start = "import sys; sys.path.insert(0, sys.argv.pop(1))"
+    start += "; from proofofrun.cli import main; sys.exit(main())"
+    # With -B it leaves no compiled files there, which can be a folder of the checkout.
+    return [sys.executable, "-I", "-B", "-c", start, Path(__file__).resolve().parent / "src"]
 
-    With -I no file or setting of the checkout can take the place of a module.
-    """
+
+def installed(version: str) -> list[str | Path]:
+    """Install a version of proofofrun outside the checkout. Returns the start of a command."""
     temporary = Path(os.environ["RUNNER_TEMP"])
     python = temporary / f"proofofrun-{version}" / "bin" / "python"
     pip = ("-m", "pip", "install", "--quiet", "--disable-pip-version-check")
@@ -138,7 +144,7 @@ def install(version: str) -> Path:
         steps.insert(0, [sys.executable, "-I", "-m", "venv", python.parents[1]])
     if any(subprocess.run(step, cwd=temporary).returncode for step in steps):
         raise Stop(f"proofofrun {version} could not be installed.")
-    return python
+    return [python, "-I", "-m", "proofofrun"]
 
 
 def main() -> int:
@@ -160,9 +166,10 @@ def main() -> int:
             raise Stop(f"`options` cannot be split into words: {error}.") from error
         with folded("Get the code of the runs"):
             fetch_code(reports, Path(top.removesuffix("\n")))
-        version = os.environ["INPUT_VERSION"]
-        with folded(f"Install proofofrun {version}"):
-            python = install(version)
+        start = its_own()
+        if version := os.environ["INPUT_VERSION"]:
+            with folded(f"Install proofofrun {version}"):
+                start = installed(version)
     except (Stop, OSError, ValueError) as reason:
         command("error title=proofofrun", str(reason))
         return 2
@@ -170,8 +177,8 @@ def main() -> int:
     pause = secrets.token_hex(16)
     command("stop-commands", pause)
     try:
-        check = [python, "-I", "-m", "proofofrun", "check", "--strict", *options, "--", *reports]
-        return subprocess.run(check).returncode
+        # With -I no file or setting of the checkout can take the place of a module.
+        return subprocess.run([*start, "check", "--strict", *options, "--", *reports]).returncode
     finally:
         command(pause, "")
 

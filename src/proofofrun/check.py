@@ -19,8 +19,10 @@ from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
-from .codestate import BY_ITS_OWN_NAME, hidden_edits
+from .codestate import BY_ITS_OWN_NAME, about_errors, hidden_edits, outside
 from .gitstate import (
+    EMPTY_TREES,
+    REF_PREFIX,
     Excludes,
     GitError,
     Repo,
@@ -698,7 +700,9 @@ class TreeJudge:
         self.exempt = exempt
         self.patterns = list(patterns or [])
         self.recorded = recorded or set()  # the trees of runs
-        self.unreadable: list[str] = []  # files git could not read, once current() was called
+        # Once current() was called: what git could not hash, and what to say about it.
+        self.left_out: list[str] = []
+        self.errors: list[str] = []
         self._current: str | None = None
         self._failure: GitError | None = None
 
@@ -707,12 +711,19 @@ class TreeJudge:
         if self._failure is not None:
             raise self._failure  # it can take minutes to find out that the disk is full
         if self._current is None:
+            excludes = Excludes(paths=(STORE_DIRNAME,))
             try:
-                snapshot = self.scratch.snapshot(Excludes(paths=(STORE_DIRNAME,)))
+                snapshot = self.scratch.snapshot(excludes)
+                if snapshot.errors:
+                    changes = self.repo.changes(excludes)
+                    errors = self.scratch.errors(snapshot, changes, self.patterns)
+                    self.left_out = errors.names
+                    effect = "check does not see an edit to one"
+                    self.errors = about_errors(errors, effect, "check can compare it wrongly")
             except GitError as error:
                 self._failure = error
                 raise
-            self._current, self.unreadable = snapshot.tree, snapshot.unreadable
+            self._current = snapshot.tree
         return self._current
 
     def _available(self, git: dict[str, Any], excludes: Excludes) -> bool:
@@ -878,7 +889,7 @@ class CheckResult:
     receipts: int = 0
     # What check could not do, which fails it with --strict: read a part of a report, such
     # as everything after an unclosed code block, find the number of a tag that names a
-    # value, or compare the code because git failed.
+    # value, or compare the code of a run with the code as it is now.
     unchecked: list[str] = field(default_factory=list)
 
     @property
@@ -888,6 +899,16 @@ class CheckResult:
             and not self.unchecked
             and not any(finding.problem for finding in self.findings)
         )
+
+
+def _where_to_get(git: dict[str, Any]) -> str:
+    """The command that can bring the code of a run here, for the end of a sentence."""
+    if git.get("commit") and not git["dirty"]:
+        return f"; git fetch origin {git['commit']} gets it if the remote has that commit"
+    if git["tree_stored"]:
+        name = f"{REF_PREFIX}{git['tree']}"
+        return f"; git fetch origin {name}:{name} gets it if the snapshot was pushed"
+    return ""
 
 
 class Checker:
@@ -913,9 +934,6 @@ class Checker:
         self.order = {receipt["id"]: index for index, receipt in enumerate(receipts)}
         self._by_size: dict[str | None, tuple[BySize, BySize]] = {}
         self._health: dict[tuple[str, str | None], tuple[str | None, str, str | None]] = {}
-        # The warnings that say that git failed while it compared the code, or that one more
-        # git fetch is needed for it. With --strict they fail the check.
-        self.failures: set[str] = set()
 
     def resolve(self, prefix: str) -> tuple[dict[str, Any] | None, str]:
         if len(prefix) < MIN_PREFIX:  # a directive can have one, and a tag cannot
@@ -939,7 +957,10 @@ class Checker:
     def health(
         self, receipt: dict[str, Any], claim: str | None
     ) -> tuple[str | None, str, str | None]:
-        """(problem kind, message, warning) for a receipt against the code the report means."""
+        """(problem kind, message, warning) for a receipt against the code the report means.
+
+        There is a warning if the code could not be compared. With --strict it fails the check.
+        """
         key = (receipt["id"], claim)
         if key not in self._health:
             self._health[key] = self._judge_receipt(receipt, claim)
@@ -976,7 +997,10 @@ class Checker:
             if claim:
                 message = f"run {name} recorded no code tree, so it cannot be tied to {claim}"
                 return "wrong-tree", message, None
-            return None, "", f"run {name} recorded no code tree"
+            message = (
+                f"run {name} recorded no code tree, so code changes since the run are unchecked"
+            )
+            return None, "", message
         aside = self.aside.setdefault(receipt["id"], Aside())
         during = self.judge.during(receipt)
         aside.add(during.aside)
@@ -991,19 +1015,12 @@ class Checker:
                 message += BY_ITS_OWN_NAME
             return "changed-during-run", message, None
         tree = git["tree"][:10]
-        lost = None
-        if during.state == "unknown":
-            lost = (
-                f"the working tree could not be hashed after run {name}, so an edit made while "
-                "it was in progress would not show"
-            )
         try:
             verdict = self.judge.compare(receipt, claim)
         except GitError as error:
             failure = f"the code tree of run {name} could not be compared ({error})"
             if claim:
                 return "wrong-tree", f"{failure}, so it cannot be tied to {claim}", None
-            self.failures.add(failure)
             return None, "", failure
         aside.add(verdict.aside)
         if verdict.state == "bad-rev":
@@ -1024,19 +1041,23 @@ class Checker:
                 )
                 return "wrong-tree", message, None
             if self.judge.repo.cut_off(git):
-                failure = (
+                warning = (
                     f"run {name} was made on commit {git['commit'][:10]}, which this shallow "
                     "clone does not have, so code changes since the run are unchecked; "
                     "git fetch --unshallow gets it"
                 )
-                self.failures.add(failure)
-                return None, "", failure
+                return None, "", warning
             warning = (
                 f"run {name} was made from tree {tree}, which is not stored in this "
-                "repository, so code changes since the run are unchecked"
+                f"repository, so code changes since the run are unchecked{_where_to_get(git)}"
             )
-            return None, "", f"{warning}. And {lost}" if lost else warning
-        return None, "", lost
+            return None, "", warning
+        if git["tree"] in EMPTY_TREES:
+            warning = (
+                f"the code tree of run {name} is empty, so code changes since the run are unchecked"
+            )
+            return None, "", warning
+        return None, "", None
 
     def _named_by(
         self, receipt: dict[str, Any], citation: Citation | None
@@ -1255,14 +1276,19 @@ class Checker:
 
 
 def _edits_now(
-    repo: Repo, patterns: list[str], receipts: list[dict[str, Any]], exempt: Exempt
+    repo: Repo,
+    patterns: list[str],
+    receipts: list[dict[str, Any]],
+    exempt: Exempt,
+    left_out: list[str],
 ) -> list[str]:
     """Notes about edits in the working tree that no verdict can show.
 
     They are edits to tracked files that an ignore pattern hides, and edits inside a
     submodule or a clone, of which a tree has only the commit. The patterns are the
     project's own and those that any receipt recorded. The write-ups that are being checked
-    are not code, with or without a pattern, so an edit to one is not named.
+    are not code, with or without a pattern, so an edit to one is not named. ``left_out`` is
+    what git could not hash, which check names apart from these.
     """
     every = list(patterns)
     for receipt in receipts:
@@ -1273,7 +1299,7 @@ def _edits_now(
     try:
         seen, hidden = repo.split_changes(excludes)
         hidden = [change for change in hidden if change.path not in exempt.reports]
-        nested = repo.nested_edits(seen, excludes)
+        nested = outside(repo.nested_edits(seen, excludes), left_out)
         written = exempt.outputs.writers_of
         nested = [path for path in nested if is_source(path) or not written(path)]
     except GitError as error:
@@ -1321,6 +1347,18 @@ def _notes_on(receipts: list[dict[str, Any]], asides: dict[str, Aside]) -> list[
                 "a git repository inside this one had uncommitted changes during the run: "
                 f"{listed(git['nested_edits'])}. The code tree has only the commit of that "
                 "repository",
+            )
+        if git and not git.get("tree_after"):
+            add(
+                receipt,
+                "the working tree could not be hashed after the run, so an edit made while it "
+                "was in progress would not show",
+            )
+        if git.get("left_out"):
+            add(
+                receipt,
+                f"git could not hash some files before the run: {listed(git['left_out'])}. The "
+                "code tree has each as git saw it last, or not at all",
             )
         if aside.hidden:
             add(
@@ -1448,14 +1486,10 @@ def check_reports(
                 result.findings.append(checker.judge_number(number, shown))
     if strict:
         backed = [finding.warning for finding in result.findings if finding.warning]
-        result.unchecked.extend(text for text in dict.fromkeys(backed) if text in checker.failures)
-    if judge is not None and judge.unreadable:
-        result.notes.append(
-            "git cannot read these files, so check does not see an edit to one: "
-            f"{listed(judge.unreadable)}"
-        )
-    if project.repo is not None:
-        result.notes.extend(_edits_now(project.repo, patterns, receipts, exempt))
+        result.unchecked.extend(dict.fromkeys(backed))
+    if judge is not None:
+        (result.unchecked if strict else result.notes).extend(judge.errors)
+        result.notes += _edits_now(judge.repo, patterns, receipts, exempt, judge.left_out)
     used = {finding.receipt for finding in result.findings if finding.receipt}
     backing = [receipt for receipt in receipts if receipt["id"] in used]
     result.notes.extend(_notes_on(backing, checker.aside))

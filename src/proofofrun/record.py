@@ -6,13 +6,14 @@ import contextlib
 import datetime as dt
 import hashlib
 import os
+import posixpath
 import re
 import secrets
 import signal
 import sys
 import threading
 import time
-from collections.abc import Iterable, Iterator
+from collections.abc import Collection, Iterable, Iterator
 from dataclasses import dataclass, field
 from decimal import Decimal
 from pathlib import Path
@@ -382,7 +383,7 @@ def record(request: RunRequest, err: TextIO) -> tuple[dict[str, Any] | None, int
 # of all that is in them would be out of date at once.
 _OWN = {".": "the project root", STORE_DIRNAME: f"the folder {STORE_DIRNAME}"}
 _INSTEAD = {
-    "input": "The code tree has the project already. Declare the files that another run wrote",
+    "input": "Declare the files that another run wrote",
     "output": "Declare the files that the command writes, or a folder that is there for them",
     "results file": "Declare the JSON file that the command writes",
 }
@@ -396,9 +397,12 @@ def _declared(
     for raw in paths:
         stored, path = stored_path(raw, cwd, project)
         if stored in _OWN:
+            why = ""
+            if kind == "input" and stored == "." and project.repo is not None:
+                why = "The code tree has the project already. "
             warnings.append(
                 f"{_OWN[stored]} was declared as {'a' if kind[0] == 'r' else 'an'} {kind}, and it "
-                f"is left out of the {kind}s. {_INSTEAD[kind]}"
+                f"is left out of the {kind}s. {why}{_INSTEAD[kind]}"
             )
         else:
             found.append((stored, path))
@@ -537,6 +541,34 @@ def _left_by_run(
             # A private receipt does not name files that the run did not write.
             entry["others"] = None if private else others
     return entry
+
+
+def _not_written(
+    stored: str,
+    path: Path,
+    stamps: Collection[str] | None,
+    project: Project,
+    code: CodeState | None,
+) -> str:
+    """What it means for an output that the run did not write it. ``stamps`` has its files.
+
+    It counts like any other file of the project then, so it can be one that git ignores.
+    """
+    text = f"output {stored} was not written by this run"
+    place = stored
+    if os.path.islink(path):  # the code tree has the link, and not what is behind it
+        real = os.path.relpath(real_path(path), project.root)
+        (place,) = project.spelled([real.replace(os.sep, "/")])
+    files = {posixpath.normpath(inside(place, name)) for name in stamps or ()}
+    held = code.holds(files) if code is not None and files else None
+    if held is None:
+        return text
+    if not held:
+        return f"{text}, and the code tree does not have its content"
+    what, it = ("it", "it") if len(held) == len(files) else ("what the code tree has of it", "that")
+    return (
+        f"{text}, so {what} counts as code: a later change to {it} makes this run's numbers stale"
+    )
 
 
 def _results(
@@ -813,10 +845,7 @@ def _record(
             if entry["kind"] not in ("file", "dir"):
                 warnings.append(f"output {stored} is {entry['kind']} after the run")
             elif not entry["written_by_run"]:
-                warnings.append(
-                    f"output {stored} was not written by this run, so it counts as code: "
-                    "a later change to it makes this run's numbers stale"
-                )
+                warnings.append(_not_written(stored, path, after[stored], project, code))
             output_records.append(entry)
 
         warnings.extend(about_metrics + _led_elsewhere(led, cwd, project) + about_code)

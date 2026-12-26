@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import sys
 import unicodedata
@@ -1511,8 +1512,12 @@ def test_a_dirty_run_needs_its_snapshot_fetched(sandbox: Sandbox, tmp_path: Path
     assert "fetch refs/proofofrun/*" in out
     code, out, _ = other.cli("check", "report.md")
     assert code == 0 and "is not stored in this repository" in out
+    code, out, _ = other.cli("check", "--strict", "report.md")
+    assert code == 1 and f"was made from tree {name}, which is not stored in this" in out
 
-    other.git("fetch", "-q", "origin", REFSPEC)
+    # What check says to do.
+    (fetch,) = re.findall(r"unchecked; git (fetch origin \S+) gets it if the snapshot was", out)
+    other.git(*fetch.split())
     code, out, _ = other.cli("verify")
     assert code == 0, out
     assert f"ok    code tree {name} is stored in this repository" in out

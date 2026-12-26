@@ -167,6 +167,7 @@ _GIT_OPTIONAL = {
     "changed_outputs": _OBJECTS,
     "changed_during_run_versions": _OBJECTS,
     "nested_edits": _TEXTS,
+    "left_out": _TEXTS,
 }
 # The tree after the run is null if it could not be hashed.
 _GIT_NULLABLE = {"commit": _GIT_HASH, "branch": _TEXT, "tree_after": _GIT_HASH}

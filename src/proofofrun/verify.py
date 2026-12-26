@@ -15,6 +15,7 @@ from functools import cache, partial
 from pathlib import Path
 from typing import Any
 
+from .codestate import about_errors
 from .envinfo import environment_description, is_python_name, probe_python
 from .gitstate import Excludes, GitError, covered, recorded_excludes
 from .hashing import Entry, hash_of, look, one_form, sha256_file, version_of
@@ -402,7 +403,8 @@ def _verify_tree(result: Verification, receipt: dict[str, Any], project: Project
     commit = git.get("commit")
     try:
         with repo.scratch(store=False) as scratch:
-            snapshot = scratch.snapshot(Excludes(paths=(STORE_DIRNAME,)))
+            everything = Excludes(paths=(STORE_DIRNAME,))
+            snapshot = scratch.snapshot(everything)
             current = scratch.tree_without(snapshot.tree, excludes)
             missing = repo.missing_blobs(tree)
             rebuilt = False
@@ -436,12 +438,11 @@ def _verify_tree(result: Verification, receipt: dict[str, Any], project: Project
                 result.add("note", f"the working tree has changed since: {listed(changed)}")
             else:
                 result.add("note", "the working tree no longer matches that code tree")
-            if snapshot.unreadable:
-                unread = listed(snapshot.unreadable)
-                result.add(
-                    "note",
-                    f"git cannot read these files, so an edit to one does not show: {unread}",
-                )
+            if snapshot.errors:
+                errors = scratch.errors(snapshot, repo.changes(everything), excludes.ignore)
+                effect, doubt = "an edit to one does not show", "the comparison can be wrong"
+                for text in about_errors(errors, effect, doubt):
+                    result.add("note", text)
     except GitError as error:
         result.add("fail", f"code tree {name} could not be checked: {error}")
         return

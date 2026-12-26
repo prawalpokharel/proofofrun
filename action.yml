@@ -10,8 +10,10 @@ inputs:
     description: More options for proofofrun check --strict, for example --ignore docs
     default: ""
   version:
-    description: The version of proofofrun to install from PyPI
-    default: "0.1.0"
+    description: >-
+      A version of proofofrun to install from PyPI. Without it the action runs its own, which is
+      the one in the same commit.
+    default: ""
   working-directory:
     description: The folder that the paths start from, if it is not the workspace
     default: "."

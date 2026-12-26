@@ -1193,7 +1193,7 @@ def test_the_hint_names_only_a_run_whose_code_was_compared(sandbox: Sandbox) -> 
     # Cited on its own, the other run passes, with a note that nothing was compared.
     code, out = sandbox.check(f"Accuracy 0.81 {sandbox.tag(unstored)}\n")
     assert code == 0
-    assert "which is not stored in this repository, so code changes since the run" in out
+    assert "which is not stored in this repository, so code changes since the run are unch" in out
 
 
 def test_a_number_no_result_could_be_is_not_a_crash(sandbox: Sandbox) -> None:
@@ -1294,9 +1294,9 @@ def test_a_receipt_without_a_code_tree_in_a_repository(plain: Sandbox) -> None:
     plain.commit("now it is one")
     name = receipt["id"][:12]
 
-    code, out = plain.check(f"Accuracy 0.81 {plain.tag(receipt)}\n", "--strict")
+    code, out = plain.check(f"Accuracy 0.81 {plain.tag(receipt)}\n")
     assert code == 0
-    assert f"note: run {name} recorded no code tree" in out
+    assert f"note: run {name} recorded no code tree, so code changes since the run are" in out
     # Naming a commit asks for more than such a receipt can show.
     code, out = plain.check(f"Accuracy 0.81 {plain.tag(receipt, '@HEAD')}\n")
     assert code == 1

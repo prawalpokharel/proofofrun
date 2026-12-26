@@ -9,6 +9,7 @@ files, and leaves out what ``.gitignore`` leaves out.
 from __future__ import annotations
 
 import contextlib
+import errno
 import fnmatch
 import os
 import re
@@ -19,7 +20,7 @@ import tempfile
 import threading
 import unicodedata
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import cached_property
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -28,18 +29,37 @@ from .hashing import is_junk
 from .signals import ask
 
 REF_PREFIX = "refs/proofofrun/trees/"
+# The tree without any file, where git names objects with SHA-1 and with SHA-256.
+EMPTY_TREES = (
+    "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+    "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321",
+)
 # Where a tree has the placeholder of a file whose content is not stored. It is not
 # the file's own path, so restoring a tree never overwrites the file itself.
 HASHED_DIR = ".proofofrun/hashed/"
 _HASH = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")  # SHA-1, or SHA-256 where git uses that
-# What git add says about a file that it could not read or not store, after the reason.
-_UNINDEXED = re.compile(r"(?:^error: (.+)\n)?^error: unable to index file '(.+)'$", re.MULTILINE)
-# And about something that it adds under no circumstances.
-_REFUSED = re.compile(
-    r"^error: ('.+/' does not have a commit checked out|unable to add '.+' to index"
-    r"|.+: can only add regular files.*)$",
-    re.MULTILINE,
+# Where a message of git starts. A file name in one can have a line break, and a program that
+# git starts, such as a filter, prints something of its own.
+_MESSAGES = re.compile(r"^(?=(?:error|warning|fatal|hint):)", re.MULTILINE)
+# What git add says about a file that it cannot read, or that it adds under no circumstances.
+_ITS_OWN_FAULT = re.compile(
+    r"open\(\".+?\"\): [^\n]*|invalid path '.+?'$|'.+?/' does not have a commit checked out"
+    r"|.+?: can only add regular files[^\n]*",
+    re.DOTALL | re.MULTILINE,
 )
+# And after the reason, if there is one.
+_NOT_ADDED = re.compile(
+    r"unable to (?:index file|add) '(.+?)'(?: to index)?$", re.DOTALL | re.MULTILINE
+)
+# Its warnings about a folder that it cannot look into, and about a file of rules that it cannot
+# read, such as a .gitignore. Those in the home folder of the user are not about the code.
+_FOLDER = re.compile(r"could not open directory '([^/].*?)': [^\n]*", re.DOTALL)
+_RULES = re.compile(r"unable to access '[^/].*?': [^\n]*", re.DOTALL)
+# The name in one of these lines. A line about a file that is not a regular one starts with it.
+_SUBJECT = re.compile(r"open\(\"(.+?)\"\): |[^']*'(.+?)'|(.+?): ", re.DOTALL)
+# How a line about a tracked file in a locked folder ends. It starts with the name as well, and
+# not with a word such as error. A program that git starts can print one like it.
+_NO_ACCESS = tuple(f": {os.strerror(code)}" for code in (errno.EACCES, errno.EPERM, errno.EIO))
 
 # Never source, and written as a side effect of running code.
 JUNK_PATTERNS = ("**/__pycache__/**", "**/*.py[co]", "**/.DS_Store")
@@ -303,6 +323,75 @@ class Change:
         git status lists every untracked file by its name, and only such a directory as one.
         """
         return self.untracked and self.path.endswith("/")
+
+
+@dataclass
+class Errors:
+    """What git add said about files that it could not hash, and about anything else that failed."""
+
+    files: list[str] = field(default_factory=list)  # why, in its own words
+    names: list[str] = field(default_factory=list)  # all of them once Scratch.errors() has asked
+    other: list[str] = field(default_factory=list)  # such as a filter that failed
+
+    def __bool__(self) -> bool:
+        return bool(self.files or self.names or self.other)
+
+    def __iadd__(self, more: Errors) -> Errors:
+        self.files += more.files
+        self.names += more.names
+        self.other += more.other
+        return self
+
+    def beyond(self, known: Errors) -> Errors:
+        """Those that ``known`` does not have."""
+
+        def new(mine: list[str], theirs: Collection[str]) -> list[str]:
+            return [each for each in mine if each not in theirs]
+
+        return Errors(
+            new(self.files, set(known.files)),
+            new(self.names, set(known.names)),
+            new(self.other, set(known.other)),
+        )
+
+
+def _read_errors(raw: bytes) -> tuple[Errors, str]:
+    """The errors in what git add printed, and why it could not store a file, if that is one."""
+    errors, lost = Errors(), ""
+    waiting: list[str] = []  # errors that can be the reason for the next line
+    for message in _MESSAGES.split(_text(raw)):
+        # The first one can be what comes before any message of git.
+        kind, _, text = message.partition(": ") if _MESSAGES.match(message) else ("", "", message)
+        folder = _FOLDER.match(text) if kind == "warning" else None
+        rules = _RULES.match(text) if kind == "warning" else None
+        refused = _NOT_ADDED.match(text) if kind == "error" else None
+        fault = _ITS_OWN_FAULT.match(text) if kind == "error" else None
+        known = folder or rules or refused or fault
+        line = known.group() if known else text.partition("\n")[0] if kind else ""
+        if folder:
+            errors.files.append(line)
+            errors.names.append(folder.group(1))
+        elif rules:
+            errors.other.append(line)
+        elif refused:
+            reason = waiting.pop() if waiting else ""
+            if reason.endswith(": failed to insert into database") and waiting:
+                reason = waiting.pop()
+            # Since version 2.53, git says this about a repository that it refuses, too.
+            by_rule = line.startswith("unable to add '") or line.endswith("/'")
+            if by_rule or _ITS_OWN_FAULT.match(reason):
+                if reason and not _SUBJECT.match(reason):
+                    reason = f"{refused.group(1)}: {reason}"
+                errors.files.append(reason or line)
+            else:
+                lost = lost or reason or line
+        elif kind in ("error", "fatal"):
+            waiting.append(line)
+        rest = text[len(line) :].splitlines()
+        errors.other += [each for each in rest if each.endswith(_NO_ACCESS)]
+    for line in waiting:
+        (errors.files if _ITS_OWN_FAULT.match(line) else errors.other).append(line)
+    return errors, lost
 
 
 class Listing(NamedTuple):
@@ -773,7 +862,7 @@ class Repo:
         for start in range(0, len(wanted), _BATCH):
             specs = [f":(literal){place}" for place in wanted[start : start + _BATCH]]
             for entry in self.git("ls-files", "-v", "-z", "--", *specs).stdout.split(b"\0"):
-                if entry and not self._off_disk(entry[:1], entry[2:]):
+                if entry and not self.off_disk(entry[:1], entry[2:]):
                     tracked.add(os.fsdecode(entry[2:]))
             command = ("ls-files", "-z", "--others", "--exclude-standard", "--", *specs)
             found = self.git(*command).stdout.split(b"\0")
@@ -788,12 +877,18 @@ class Repo:
         return self.git("cat-file", "-e", f"{commit}:{path}", check=False).returncode == 0
 
     @cached_property
+    def ignores_case(self) -> bool:
+        """Does git take two names for the same file if only their case differs?"""
+        setting = self.git("config", "--type=bool", "core.ignorecase", check=False)
+        return setting.stdout.strip() == b"true"
+
+    @cached_property
     def sparse(self) -> bool:
         """Is this a sparse checkout, which has only some of the tracked files on disk?"""
         setting = self.git("config", "--type=bool", "core.sparseCheckout", check=False)
         return setting.stdout.strip() == b"true"
 
-    def _off_disk(self, tag: bytes, path: bytes) -> bool:
+    def off_disk(self, tag: bytes, path: bytes) -> bool:
         """Is this a file that a sparse checkout keeps off the disk? ``tag`` is from ls-files.
 
         git marks such files with the flag that --skip-worktree sets as well. Without a sparse
@@ -809,7 +904,7 @@ class Repo:
         ``git update-index --assume-unchanged`` and ``--skip-worktree`` make git
         status and git add pass over a file, so an edit to it would not show.
         """
-        entries = _flagged(self.git("ls-files", "-v", "-s", "-z").stdout, self._off_disk)
+        entries = _flagged(self.git("ls-files", "-v", "-s", "-z").stdout, self.off_disk)
         return sorted({os.fsdecode(entry.partition(b"\t")[2]) for entry in entries})
 
     def unflag(self, index: str, extra: dict[str, str] | None = None) -> None:
@@ -820,7 +915,7 @@ class Repo:
         """
         env = {**(extra or {}), "GIT_INDEX_FILE": index}
         listing = self.git("ls-files", "-v", "-s", "-z", extra=env).stdout
-        entries = _flagged(listing, self._off_disk)
+        entries = _flagged(listing, self.off_disk)
         if entries:
             stdin = b"\0".join(entries) + b"\0"
             self.git("update-index", "-z", "--index-info", extra=env, stdin=stdin)
@@ -864,7 +959,7 @@ class Snapshot(NamedTuple):
     """The working tree as a git tree."""
 
     tree: str
-    unreadable: list[str]  # files git could not read, so the tree does not cover them
+    errors: Errors  # as git add gave them; Scratch.errors() finds all the names
     hashed: list[str]  # files the tree has only a placeholder for
 
 
@@ -979,19 +1074,81 @@ class Scratch:
         else:
             self._forget_clones(index)
             self._remember_tracked(index)
-        unreadable = self._add([".", *excludes.add_specs()], index)
+        errors = self._add([".", *excludes.add_specs()], index)
         self._add_ignored_submodules(index)
-        unreadable += self._add_files(
+        errors += self._add_files(
             [path for path in excludes.kept if not excludes.hashes_only(path)], index
         )
-        unreadable += self._add_hashed(index, excludes)
+        errors += self._add_hashed(index, excludes)
         # Entries are taken out of a copy. If this index lost the entry of a tracked
         # file that .gitignore also covers, the next snapshot would leave the file out.
         with self._temporary_index() as copy:
             if os.path.exists(index):
                 shutil.copyfile(index, copy)
             hashed = self._leave_out(copy, excludes)
-            return Snapshot(self._write_tree(copy), unreadable, hashed)
+            return Snapshot(self._write_tree(copy), errors, hashed)
+
+    def find(self, tree: str, paths: Iterable[str]) -> set[str]:
+        """Those of ``paths``, which are from git status, that ``tree`` has.
+
+        On a disk that takes ``src`` and ``Src`` for the same folder, git status names a new file
+        as the disk does, and git add stores it in the folder that git tracks already.
+        """
+        wanted = {path: path.rstrip("/") for path in paths}
+        there = self.blobs(tree) if wanted else {}
+        found = {path for path, name in wanted.items() if name in there}
+        if len(found) < len(wanted) and self.repo.ignores_case:
+            spelled = {name.casefold() for name in there}
+            found.update(path for path, name in wanted.items() if name.casefold() in spelled)
+        return found
+
+    def errors(
+        self, snapshot: Snapshot, changes: Iterable[Change], ignore: Collection[str]
+    ) -> Errors:
+        """What a snapshot does not have as it is on disk, and why.
+
+        git add passes over what it cannot read, and over what it refuses, such as a repository
+        without a commit. ``changes`` has their names, because git status lists them. In a
+        message of git a control character in a name is a question mark. What the project's
+        ``ignore`` patterns cover does not count.
+        """
+        here = self.repo.on_disk(item.path for item in changes)
+        found = self.find(snapshot.tree, here)
+        names = {
+            path
+            for path in here
+            if (not self._can_read(path) if path in found else not self._made_a_folder(path))
+        }
+        names.update(snapshot.errors.names)
+
+        def matters(line: str) -> bool:
+            subject = _SUBJECT.match(line)
+            return not subject or not is_ignored(subject[subject.lastindex or 0], ignore)
+
+        # Of a tracked file in a locked folder the tree has the old version.
+        lines = [line for line in snapshot.errors.other if line.endswith(_NO_ACCESS)]
+        about = {line: line.rpartition(": ")[0] for line in lines}
+        old = self.find(snapshot.tree, about.values())
+        files = [line for line in lines if about[line] in old]
+        names.update(about[line] for line in files)
+        other = [line for line in snapshot.errors.other if line not in files]
+        return Errors(
+            [line for line in snapshot.errors.files + files if matters(line)],
+            sorted(name for name in names if not is_ignored(name, ignore)),
+            [line for line in other if not _RULES.match(line) or matters(line)],
+        )
+
+    def _can_read(self, path: str) -> bool:
+        """Can git read this file? Of a pipe that has taken its place it keeps the old version."""
+        there = self.repo.root / path
+        if os.path.islink(there) or os.path.isdir(there):
+            return True
+        return os.path.isfile(there) and os.access(there, os.R_OK)
+
+    def _made_a_folder(self, path: str) -> bool:
+        """Is there a folder now in the place of a file? git status lists its files as well."""
+        there = self.repo.root / path
+        return not path.endswith("/") and os.path.isdir(there) and not os.path.islink(there)
 
     def _forget_clones(self, index: str) -> None:
         """Take out the repositories that an earlier snapshot added. git add finds them again.
@@ -1028,12 +1185,11 @@ class Scratch:
 
     def _add(
         self, specs: list[str], index: str, extra: dict[str, str] | None = None, *options: str
-    ) -> list[str]:
-        """``git add -A`` into a private index. Returns the files git could not read.
+    ) -> Errors:
+        """``git add -A`` into a private index. Returns what it reported.
 
-        What it refuses to add, such as a repository without a commit, is named there in
-        its own words. If git could not store a file, the index still has what was there
-        before, so that is a GitError.
+        It goes on after a file that it cannot read or refuses to add. If git could not store
+        one, the index still has what was there before, so that is a GitError.
         """
         options = ("--ignore-errors", *options)
         # git add leaves out what is on disk outside of a sparse checkout, unless it is told
@@ -1043,7 +1199,7 @@ class Scratch:
             command = ("add", "-A", *options, *sparse, "--", *specs)
             added = self._git(*command, index=index, check=False, extra=extra)
             if added.returncode == 0:
-                return []
+                break
             if sparse and added.returncode == 129:
                 # Before version 2.34, git had no such option, and left nothing out.
                 sparse = ()
@@ -1054,30 +1210,17 @@ class Scratch:
                 # Otherwise another program took a file away, or emptied it, while git was
                 # looking at it.
                 break
-        said = _text(added.stderr)
-        failed, refused = [], _REFUSED.findall(said)
-        for reason, path in _UNINDEXED.findall(said):
-            if not path.endswith("/"):
-                failed.append(path)
-            elif reason not in refused:
-                # Since version 2.53, git says it about a repository that it refuses, too.
-                refused.append(f"'{path}': {reason or 'git does not add it'}")
-        lost = [path for path in failed if self._can_read(path)]
-        if added.returncode >= 128 or lost or not (failed or refused):
-            if lost:
-                # git gives the reason in the line before those that name the file.
-                said = said.partition(f"error: unable to index file '{lost[0]}'")[0]
-                said = said.partition(f"error: {lost[0]}: failed to insert")[0]
-            lines = [line.strip() for line in said.splitlines() if line.strip()]
-            detail = lines[-1 if lost else 0] if lines else "no message"
-            raise GitError(
-                f"git add failed while hashing the working tree: {detail.removeprefix('error: ')}"
-            )
-        return [path for path in failed if os.path.lexists(self.repo.root / path)] + refused
-
-    def _can_read(self, path: str) -> bool:
-        there = self.repo.root / path
-        return there.is_symlink() or os.access(there, os.R_OK)
+        errors, lost = _read_errors(added.stderr)
+        if added.returncode and (added.returncode >= 128 or lost or not errors.files):
+            lines = [line.strip() for line in _text(added.stderr).splitlines() if line.strip()]
+            lines = [line.removeprefix("error: ") for line in lines if line[:5] != "hint:"]
+            # The first line often has the cause, and the last one what git could not do.
+            detail = lost or "; ".join(dict.fromkeys(lines[:1] + lines[-1:])) or "no message"
+            raise GitError(f"git add failed while hashing the working tree: {detail}")
+        # One that was gone each time is not there, so nothing is missing.
+        gone = f": {os.strerror(errno.ENOENT)}"
+        errors.files = [line for line in errors.files if not line.endswith(gone)]
+        return errors
 
     def _add_ignored_submodules(self, index: str) -> None:
         """Put the commit of each submodule that git is told to ignore into a private index.
@@ -1097,19 +1240,19 @@ class Scratch:
 
     def _add_files(
         self, paths: list[str], index: str, extra: dict[str, str] | None = None
-    ) -> list[str]:
+    ) -> Errors:
         """Make a private index agree with the working tree for exactly these files."""
         on_disk = self.repo.on_disk(paths)
         there = sorted(on_disk)
         # git add fails on a path that is neither on disk nor in the index, and on one that
         # is behind a symbolic link.
         self._remove(index, [os.fsencode(path) for path in sorted(set(paths) - on_disk)])
-        unreadable: list[str] = []
+        errors = Errors()
         for start in range(0, len(there), _BATCH):
             specs = [f":(literal){path}" for path in there[start : start + _BATCH]]
             # Forced, because git refuses the name of a tracked file that .gitignore covers.
-            unreadable += self._add(specs, index, extra, "--force")
-        return unreadable
+            errors += self._add(specs, index, extra, "--force")
+        return errors
 
     def _remove(self, index: str, paths: list[bytes]) -> None:
         """Take paths out of a private index, whether or not it has them."""
@@ -1117,14 +1260,14 @@ class Scratch:
             stdin = b"\0".join(paths) + b"\0"
             self._git("update-index", "--force-remove", "-z", "--stdin", index=index, stdin=stdin)
 
-    def _add_hashed(self, index: str, excludes: Excludes) -> list[str]:
+    def _add_hashed(self, index: str, excludes: Excludes) -> Errors:
         """Add the files that match ``excludes.hashed`` without storing their content.
 
         git stores what it hashes. The objects of these files go to a directory of
         their own, which is deleted at once.
         """
         if not excludes.hashed:
-            return []
+            return Errors()
         listed = self._git(
             "ls-files",
             "-v",
@@ -1137,24 +1280,18 @@ class Scratch:
             *excludes.path_specs(),
             index=index,
         ).stdout
-        # git add fails on a glob that matches nothing, or only files that are outside a
-        # sparse checkout, which are the ones listed with an S.
-        paths = [
+        # By name, because in a sparse checkout git add fails on a pattern that matches only
+        # files outside of it, also if one of them is on disk.
+        paths = {
             os.fsdecode(entry[2:])
             for entry in listed.split(b"\0")
-            if len(entry) > 2 and entry[:1] not in (b"S", b"s")
-        ]
-        wanted = [
-            f":(glob){pattern}"
-            for pattern in excludes.hashed
-            if any(_has_name(path, pattern) for path in paths)
-        ]
-        kept = [path for path in excludes.kept if excludes.hashes_only(path)]
-        if not wanted and not kept:
-            return []
+            if entry and not self.repo.off_disk(entry[:1], entry[2:])
+        }
+        paths.update(path for path in excludes.kept if excludes.hashes_only(path))
+        if not paths:
+            return Errors()
         with self._not_stored() as apart:
-            unreadable = self._add(wanted + excludes.path_specs(), index, apart) if wanted else []
-            return unreadable + self._add_files(kept, index, apart)
+            return self._add_files(sorted(paths), index, apart)
 
     def ids_of(self, paths: Iterable[str]) -> dict[str, str]:
         """The id that git gives each of these files as it is on disk. Nothing is stored.

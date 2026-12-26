@@ -34,6 +34,7 @@ class Hub:
 
     def __init__(self, project: Sandbox, folder: Path, temporary: Path) -> None:
         self.project = project
+        self.action = ROOT
         self.temporary = temporary
         self.folder = folder
         self.url = f"file://{folder}/remote.git"
@@ -70,15 +71,14 @@ class Hub:
     ) -> tuple[int, str]:
         """Run the action in a clone. Returns the exit code of the step and its log."""
         given = {name.replace("_", "-"): value for name, value in inputs.items()}
-        given = {"reports": reports, "version": proofofrun.__version__, **given}
-        script, variables = step(given)
+        script, variables = step({"reports": reports, **given})
         file = self.temporary / "step.sh"
         file.write_text(script, encoding="utf-8")
         environment = {
             **os.environ,
             "PATH": f"{Path(PY).parent}{os.pathsep}{os.environ['PATH']}",
             "GITHUB_WORKSPACE": str(clone),
-            "GITHUB_ACTION_PATH": str(ROOT),
+            "GITHUB_ACTION_PATH": str(self.action),
             "RUNNER_TEMP": str(self.temporary),
             "PIP_NO_INDEX": "1",
             "PIP_FIND_LINKS": str(self.temporary),
@@ -174,7 +174,8 @@ def test_a_run_on_code_that_was_not_committed(hub: Hub, pushed: bool) -> None:
     if pushed:
         assert code == 1 and re.search(r"STALE  0\.81  the code changed .*: train\.py$", log, re.M)
     else:
-        assert code == 0 and "which is not stored in this repository" in log, log
+        assert code == 1 and "NOT CHECKED  run " in log, log
+        assert "gets it if the snapshot was pushed\n" in log, log
 
 
 def test_only_the_snapshots_of_cited_runs_are_fetched(hub: Hub) -> None:
@@ -218,6 +219,12 @@ def test_a_run_whose_commit_was_squashed(hub: Hub) -> None:
     project.write("report.md", f"Accuracy is 0.81 {good} and 0.81 {lost}.\n")
     project.commit("better (#1)")
     hub.push()
+    code, log = hub.check(hub.checkout())
+    assert (code, log.count("NOT CHECKED")) == (1, 1), log
+    assert "gets it if the remote has that commit\n" in log and "0 with a problem.\n" in log, log
+    project.write("report.md", f"Accuracy is 0.81 {good}.\n")
+    project.commit("a number less")
+    hub.push()
     assert hub.check(hub.checkout())[0] == 0
 
     project.write("train.py", TRAIN + "# better, and changed later\n")
@@ -225,10 +232,10 @@ def test_a_run_whose_commit_was_squashed(hub: Hub) -> None:
     hub.push()
     whole = hub.folder / "whole"
     project.git("clone", "-q", hub.url, str(whole))
-    code, out, _ = project.cli("check", "--strict", "report.md", cwd=whole)
-    assert (code, out.count("is not stored in this repository")) == (0, 2), out
+    code, out, _ = project.cli("check", "report.md", cwd=whole)
+    assert code == 0 and "is not stored in this repository" in out, out
     code, log = hub.check(hub.checkout())
-    assert (code, log.count("STALE  0.81"), log.count("is not stored in")) == (1, 1, 1), log
+    assert (code, log.count("STALE  0.81"), log.count("is not stored in")) == (1, 1, 0), log
 
 
 def test_a_pull_request_is_checked_as_it_would_be_merged(hub: Hub) -> None:
@@ -355,6 +362,30 @@ def test_a_setting_that_cannot_work(hub: Hub, inputs: dict[str, str], message: s
     code, log = hub.check(hub.checkout(), **inputs)
     assert code == 2 and f"\n::error title=proofofrun::{message}" in f"\n{log}", log
     assert "OK" not in log
+
+
+def test_which_version_the_action_runs(hub: Hub, tmp_path: Path) -> None:
+    """Its own, so that the ref in the workflow says which one, or else a version from PyPI."""
+    cite(hub)
+    hub.project.commit("report")
+    hub.push()
+    clone = hub.checkout()
+    code, log = hub.check(clone, version=proofofrun.__version__)
+    assert code == 0 and f"::group::Install proofofrun {proofofrun.__version__}\n" in log, log
+    code, log = hub.check(clone)
+    assert code == 0 and "Install" not in log and "\nOK\n" in log, log
+
+    hub.action = tmp_path / "action"
+    package = hub.action / "src" / "proofofrun"
+    package.mkdir(parents=True)
+    shutil.copy(ROOT / "action.py", hub.action)
+    (package / "__init__.py").touch()
+    (package / "cli.py").write_text("import sys\ndef main():\n    print(sys.argv)\n    return 7\n")
+    code, log = hub.check(clone, options="--ignore docs")
+    expected = "['-c', 'check', '--strict', '--ignore', 'docs', '--', 'report.md']\n"
+    assert code == 7 and expected in log, log
+    # It leaves nothing there, which can be a folder of the checkout.
+    assert sorted(path.name for path in package.iterdir()) == ["__init__.py", "cli.py"]
 
 
 def test_a_clone_that_git_cannot_use(hub: Hub) -> None:

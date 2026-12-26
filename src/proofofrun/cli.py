@@ -142,7 +142,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--strict",
         action="store_true",
         help="also require a [run:...] tag on every number, and the name of the value in it "
-        "where the number matches several, and fail if a part could not be checked",
+        "where the number matches several, and fail if the code of a run or a part of a report "
+        "could not be checked",
     )
     check.add_argument(
         "--ignore",

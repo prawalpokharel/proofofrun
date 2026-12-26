@@ -22,12 +22,12 @@ file, or no run at all.
 python -m pip install proofofrun
 ```
 
-The version on PyPI is 0.1.0, a first version. proofofrun needs Python 3.10 or newer and
-has no dependencies. It uses git to record the code. Outside a git repository it still
-records runs, but not the code they ran on. It catches mistakes and stale state. It does
-not stop someone who controls the machine from forging a receipt, and it cannot tell a
-made-up number from a real one when a run happens to have recorded that value. See [What
-it catches, and what it does not](#what-it-catches-and-what-it-does-not).
+proofofrun needs Python 3.10 or newer and has no dependencies. It is an early version, and
+the [changelog] says what is new in it. It uses git to record the code. Outside a git
+repository it still records runs, but not the code they ran on. It catches mistakes and
+stale state. It does not stop someone who controls the machine from forging a receipt, and
+it cannot tell a made-up number from a real one when a run happens to have recorded that
+value. See [What it catches, and what it does not](#what-it-catches-and-what-it-does-not).
 
 ## Try it
 
@@ -127,9 +127,11 @@ edited by hand, and `proofofrun verify` then fails both receipts.
    number can match only a value of that name.
 3. Run `proofofrun check --strict report.md` and `proofofrun verify`. `--strict` also
    fails a number without a tag, one whose tag does not say which of several values it
-   means, and a tag that names a value but has no number that `check` reads. `verify`
-   looks at every receipt, and an old one of a run that you have repeated can fail. To
-   leave those out, name the receipts that the write-up cites, as in
+   means, and a tag that names a value but has no number that `check` reads. It also fails
+   if the code of a run cannot be compared with the code as it is now. That is always so
+   outside a git repository, where `check` without `--strict` passes the number with a
+   note. `verify` looks at every receipt, and an old one of a run that you have repeated
+   can fail. To leave those out, name the receipts that the write-up cites, as in
    `proofofrun verify 3fa9c1d2a0b4`.
 
 A difference or a mean needs a run of its own, of a script that computes it. Write that
@@ -161,11 +163,12 @@ jobs:
 ```
 
 `actions/checkout` gets the newest commit alone, so the action first gets the rest that
-`check` needs, such as the history and the snapshots that you have pushed.
+`check` needs, such as the history and the snapshots that you have pushed. If a run was
+made on uncommitted code and its snapshot was not pushed, the check fails.
 
 With [pre-commit](https://pre-commit.com), a hook checks the Markdown files of each commit
 that have a `[run:...]` tag. Put this in `.pre-commit-config.yaml`, and run
-`pre-commit autoupdate`, which replaces `main` with the newest commit there, and
+`pre-commit autoupdate`, which replaces `main` with the newest version, and
 `pre-commit install`:
 
 ```yaml
@@ -204,8 +207,8 @@ It catches mistakes and stale state:
   the same time if both have the same numbers from it;
 - a run of the wrong tree, such as a patch still applied or uncommitted edits, when the
   write-up says which commit the number is about;
-- code that changed after the run, or while it was running, when git can compare the
-  trees;
+- code that changed after the run, or while it was running, if git can compare the trees.
+  If it cannot, `check` says so, and `check --strict` fails;
 - a results file or a log edited after the run, and an input edited after the run started;
 - a failed run reported as if it had succeeded;
 - a receipt edited by hand, or written by hand with numbers that its results file does not
@@ -275,16 +278,17 @@ how to delete one.
 - **Platforms.** [GitHub runs the test suite] on every push to `main`: on x86-64 Linux
   (Ubuntu 26.04, git 2.56) with Python 3.10 to 3.15, on arm64 Linux and on macOS 26 (Apple
   silicon) with Python 3.12, and as root in containers with Debian 12 and 13 (git 2.39 and
-  2.47). On macOS it also passes with Python 3.10 and 3.13, and with git 2.39 and 2.43.
-  Five tests are skipped on Linux, because they need a disk that takes two spellings of a
-  name for the same file. As root, eleven more are skipped, because they need a file or a
+  2.47). On macOS it also passes with Python 3.10 and 3.13, and with git 2.39 and 2.43. A
+  few tests are skipped on Linux, because they need a disk that takes two spellings of a
+  name for the same file. Some more are skipped as root, because they need a file or a
   folder that root has no access to. Two tests ask git for German messages. git gave them
   on macOS and printed English in a Debian container. Nothing was run on Windows.
-- **The action and the hook.** GitHub has not run the action yet. The test suite runs its
-  script in clones made with the git commands of `actions/checkout`, from a remote on the
-  same disk. On a Mac it also completed a clone of this repository from GitHub. No
-  snapshot was ever pushed to GitHub, and no private repository was tried. The hook ran
-  with pre-commit 4.7.0 on a Mac, in real commits.
+- **The action and the hook.** GitHub runs both on every push to `main`, on Ubuntu, with
+  two write-ups of a small example, one that has to pass and one that has to fail. The
+  remote of the example is on the same disk. The action also runs in the two containers.
+  The test suite runs its script in clones made with the git commands of
+  `actions/checkout`. No snapshot was ever pushed to GitHub, and no private repository was
+  tried. On a Mac, the hook ran with pre-commit 4.7.0 in real commits.
 - **Containers.** Docker detection ran in a real container, as shown under [In a
   container]. Podman, Kubernetes, Apptainer and Modal were tested only against fixture
   files and environment variables that imitate what each shows from the inside.
@@ -349,6 +353,7 @@ and a POSIX shell. [docs/eval.md] says how to rerun the measurement of the numbe
 
 MIT. See [LICENSE].
 
+[changelog]: https://github.com/prawalpokharel/proofofrun/blob/main/CHANGELOG.md
 [docs/reference.md]: https://github.com/prawalpokharel/proofofrun/blob/main/docs/reference.md
 [a test]: https://github.com/prawalpokharel/proofofrun/blob/main/docs/eval.md#invented-claims
 [Which numbers are checked]: https://github.com/prawalpokharel/proofofrun/blob/main/docs/reference.md#which-numbers-are-checked
